@@ -1,9 +1,10 @@
-import type { ReactNode } from 'react'
+import { useState, type ReactNode } from 'react'
 import { Link, NavLink } from '../lib/router'
 import {
   AutopilotIcon,
   BrandLogoIcon,
   InstancesIcon,
+  LogoutIcon,
   OverviewIcon,
   RuntimesIcon,
   TasksIcon,
@@ -17,7 +18,32 @@ const navItems = [
   { to: '/runtimes', label: '运行时', icon: RuntimesIcon, match: 'prefix' as const },
 ]
 
-export function AppShell({ children }: { children: ReactNode }) {
+interface AppShellProps {
+  children: ReactNode
+  demoMode: boolean
+  onLogout: () => Promise<void>
+}
+
+export function AppShell({ children, demoMode, onLogout }: AppShellProps) {
+  const [isLoggingOut, setIsLoggingOut] = useState(false)
+  const [logoutError, setLogoutError] = useState<string | null>(null)
+
+  async function handleLogout() {
+    if (isLoggingOut) {
+      return
+    }
+    setIsLoggingOut(true)
+    setLogoutError(null)
+    try {
+      await onLogout()
+    } catch (error) {
+      const message = error instanceof Error && error.message ? error.message : '请稍后重试'
+      setLogoutError(`退出登录失败：${message}`)
+    } finally {
+      setIsLoggingOut(false)
+    }
+  }
+
   return (
     <div className="app-shell">
       <aside className="sidebar">
@@ -56,6 +82,25 @@ export function AppShell({ children }: { children: ReactNode }) {
           <p>只读控制台 · M1</p>
           <span>数据每 60 秒自动同步</span>
         </div>
+
+        {!demoMode ? (
+          <div className="sidebar-account">
+            <button
+              type="button"
+              className="btn btn-secondary btn-small sidebar-logout"
+              onClick={handleLogout}
+              disabled={isLoggingOut}
+            >
+              <LogoutIcon width="14" height="14" />
+              {isLoggingOut ? '退出中…' : '退出登录'}
+            </button>
+            {logoutError ? (
+              <p className="sidebar-logout-error" role="alert">
+                {logoutError}
+              </p>
+            ) : null}
+          </div>
+        ) : null}
       </aside>
 
       <main className="main">{children}</main>

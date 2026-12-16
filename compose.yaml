@@ -14,7 +14,14 @@ services:
     environment:
       HUB_ADDR: 0.0.0.0:8080
       HUB_STATIC_DIR: /app/web/dist
+      HUB_DATA_DIR: /data
+      HUB_POLL_INTERVAL: ${HUB_POLL_INTERVAL:-60s}
+      HUB_REQUEST_TIMEOUT: ${HUB_REQUEST_TIMEOUT:-15s}
+      HUB_ENCRYPTION_KEY: ${HUB_ENCRYPTION_KEY:-}
+      HUB_CORS_ORIGINS: ${HUB_CORS_ORIGINS:-*}
       TZ: ${TZ:-Asia/Shanghai}
+    volumes:
+      - hub-data:/data
     read_only: true
     tmpfs:
       - /tmp
@@ -26,3 +33,6 @@ services:
       timeout: 3s
       start_period: 5s
       retries: 5
+
+volumes:
+  hub-data:

@@ -88,6 +88,8 @@ type Member struct {
 	WorkspaceID string    `json:"workspace_id"`
 	UserID      string    `json:"user_id"`
 	Role        string    `json:"role,omitempty"`
+	Name        string    `json:"name,omitempty"`
+	Email       string    `json:"email,omitempty"`
 	CreatedAt   time.Time `json:"created_at,omitzero"`
 }
 
@@ -99,6 +101,8 @@ type Issue struct {
 	Title          string    `json:"title"`
 	Description    string    `json:"description,omitempty"`
 	Status         string    `json:"status"`
+	StatusCategory string    `json:"status_category,omitempty"`
+	StatusName     string    `json:"status_name,omitempty"`
 	Priority       string    `json:"priority,omitempty"`
 	AssigneeType   string    `json:"assignee_type,omitempty"`
 	AssigneeID     string    `json:"assignee_id,omitempty"`
@@ -114,13 +118,19 @@ type Issue struct {
 type Autopilot struct {
 	ID            string    `json:"id"`
 	WorkspaceID   string    `json:"workspace_id"`
+	ProjectID     string    `json:"project_id,omitempty"`
 	Title         string    `json:"title"`
 	Description   string    `json:"description,omitempty"`
 	Status        string    `json:"status"`
+	PauseReason   string    `json:"pause_reason,omitempty"`
 	AssigneeType  string    `json:"assignee_type,omitempty"`
 	AssigneeID    string    `json:"assignee_id,omitempty"`
+	AssigneeName  string    `json:"assignee_name,omitempty"`
 	ExecutionMode string    `json:"execution_mode,omitempty"`
 	LastRunAt     time.Time `json:"last_run_at,omitzero"`
+	LastRunStatus string    `json:"last_run_status,omitempty"`
+	NextRunAt     time.Time `json:"next_run_at,omitzero"`
+	TriggerKinds  []string  `json:"trigger_kinds,omitempty"`
 	CreatedAt     time.Time `json:"created_at,omitzero"`
 	UpdatedAt     time.Time `json:"updated_at,omitzero"`
 }
@@ -148,6 +158,7 @@ type Runtime struct {
 	ID          string    `json:"id"`
 	WorkspaceID string    `json:"workspace_id"`
 	Name        string    `json:"name"`
+	CustomName  string    `json:"custom_name,omitempty"`
 	Status      string    `json:"status"`
 	RuntimeMode string    `json:"runtime_mode,omitempty"`
 	Provider    string    `json:"provider,omitempty"`

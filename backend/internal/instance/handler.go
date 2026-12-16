@@ -1,0 +1,115 @@
+package instance
+
+import (
+	"errors"
+	"log"
+	"net/http"
+
+	"github.com/sarices/multica-hub/backend/internal/httpx"
+)
+
+// Handler exposes the instance registry REST API.
+type Handler struct {
+	service *Service
+	logger  *log.Logger
+}
+
+// NewHandler creates an instance Handler. A nil logger falls back to log.Default.
+func NewHandler(service *Service, logger *log.Logger) *Handler {
+	if logger == nil {
+		logger = log.Default()
+	}
+	return &Handler{service: service, logger: logger}
+}
+
+// Register wires the instance routes onto mux.
+func (h *Handler) Register(mux *http.ServeMux) {
+	mux.HandleFunc("GET /api/instances", h.list)
+	mux.HandleFunc("GET /api/instances/{id}", h.get)
+	h.RegisterMutations(mux)
+}
+
+// RegisterMutations wires the instance write routes onto mux. Deployments
+// that serve the enhanced read-only instance query endpoints from the API
+// package use this to avoid registering duplicate GET routes.
+func (h *Handler) RegisterMutations(mux *http.ServeMux) {
+	mux.HandleFunc("POST /api/instances", h.create)
+	mux.HandleFunc("PUT /api/instances/{id}", h.update)
+	mux.HandleFunc("PATCH /api/instances/{id}", h.update)
+	mux.HandleFunc("DELETE /api/instances/{id}", h.delete)
+}
+
+type listResponse struct {
+	Instances []View `json:"instances"`
+	Total     int    `json:"total"`
+}
+
+func (h *Handler) list(w http.ResponseWriter, r *http.Request) {
+	views, err := h.service.List(r.Context())
+	if err != nil {
+		h.writeError(w, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, listResponse{Instances: views, Total: len(views)})
+}
+
+func (h *Handler) create(w http.ResponseWriter, r *http.Request) {
+	var input CreateInput
+	if status, code, message := httpx.DecodeJSON(w, r, &input); status != 0 {
+		httpx.WriteError(w, status, code, message, nil)
+		return
+	}
+	view, err := h.service.Create(r.Context(), input)
+	if err != nil {
+		h.writeError(w, err)
+		return
+	}
+	w.Header().Set("Location", "/api/instances/"+view.ID)
+	httpx.WriteJSON(w, http.StatusCreated, view)
+}
+
+func (h *Handler) get(w http.ResponseWriter, r *http.Request) {
+	view, err := h.service.Get(r.Context(), r.PathValue("id"))
+	if err != nil {
+		h.writeError(w, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, view)
+}
+
+func (h *Handler) update(w http.ResponseWriter, r *http.Request) {
+	var input UpdateInput
+	if status, code, message := httpx.DecodeJSON(w, r, &input); status != 0 {
+		httpx.WriteError(w, status, code, message, nil)
+		return
+	}
+	view, err := h.service.Update(r.Context(), r.PathValue("id"), input)
+	if err != nil {
+		h.writeError(w, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, view)
+}
+
+func (h *Handler) delete(w http.ResponseWriter, r *http.Request) {
+	if err := h.service.Delete(r.Context(), r.PathValue("id")); err != nil {
+		h.writeError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (h *Handler) writeError(w http.ResponseWriter, err error) {
+	var validationErr *ValidationError
+	switch {
+	case errors.As(err, &validationErr):
+		httpx.WriteError(w, http.StatusUnprocessableEntity, "validation_failed", "request validation failed", validationErr.Fields)
+	case errors.Is(err, ErrNotFound):
+		httpx.WriteError(w, http.StatusNotFound, "instance_not_found", "instance not found", nil)
+	case errors.Is(err, ErrNameConflict):
+		httpx.WriteError(w, http.StatusConflict, "instance_name_conflict", "an instance with this name already exists", nil)
+	default:
+		h.logger.Printf("instance request failed: %v", err)
+		httpx.WriteError(w, http.StatusInternalServerError, "internal_error", "internal server error", nil)
+	}
+}

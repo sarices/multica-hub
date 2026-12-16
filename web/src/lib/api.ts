@@ -232,3 +232,56 @@ export function fetchIssues(query: IssuesQuery = {}, signal?: AbortSignal): Prom
 export function fetchInstances(signal?: AbortSignal): Promise<InstancesResponse> {
   return requestJson<InstancesResponse>('/api/instances?limit=500', { signal })
 }
+
+export interface Runtime {
+  id: string
+  instance_id: string
+  instance_name: string
+  workspace_id: string
+  workspace_name?: string
+  name: string
+  custom_name?: string
+  status: string
+  online: boolean
+  runtime_mode?: string
+  provider?: string
+  daemon_id?: string
+  device_info?: string
+  last_seen_at?: string
+  created_at?: string
+  updated_at?: string
+  agent_count: number
+  agent_names: string[]
+}
+
+export interface RuntimesResponse {
+  refreshed_at?: string
+  runtimes: Runtime[]
+  total: number
+  limit: number
+  offset: number
+}
+
+const RUNTIMES_FETCH_LIMIT = 500
+
+export async function fetchRuntimes(signal?: AbortSignal): Promise<RuntimesResponse> {
+  const first = await requestJson<RuntimesResponse>(
+    `/api/runtimes?limit=${RUNTIMES_FETCH_LIMIT}`,
+    { signal },
+  )
+  const runtimes = [...(first.runtimes ?? [])]
+  let offset = (first.offset || 0) + runtimes.length
+  while (runtimes.length < first.total && offset < first.total) {
+    const page = await requestJson<RuntimesResponse>(
+      `/api/runtimes?limit=${RUNTIMES_FETCH_LIMIT}&offset=${offset}`,
+      { signal },
+    )
+    const batch = page.runtimes ?? []
+    if (batch.length === 0) {
+      break
+    }
+    runtimes.push(...batch)
+    offset += batch.length
+  }
+  return { ...first, runtimes }
+}

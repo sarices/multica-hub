@@ -1,9 +1,14 @@
-// Package multica is a small read-only client for the Multica instance HTTP API.
-// It is used by the Hub poller to collect workspaces, issues, agents, runtimes
-// and autopilot run state for each registered instance.
+// Package multica implements a read-only HTTP client for a self-hosted
+// Multica instance's REST API.
+//
+// The client authenticates with an owner personal access token
+// (Authorization: Bearer mul_...) and only ever issues GET requests. It reads
+// workspaces, workspace members, issues grouped by status, autopilots and
+// their run history, agent runtimes, and agents.
 package multica
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -11,281 +16,463 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 )
 
-// Client talks to a single Multica instance using an owner personal access token.
+const (
+	// DefaultTimeout bounds a single HTTP request when Config.Timeout and
+	// Config.HTTPClient are both unset.
+	DefaultTimeout = 15 * time.Second
+	// DefaultMaxRetries is the number of retries after the initial attempt.
+	DefaultMaxRetries = 1
+	// DefaultRetryDelay is the pause between the initial attempt and its retry.
+	DefaultRetryDelay = 200 * time.Millisecond
+	// MaxRetryAfterDelay caps a server-provided Retry-After hint.
+	MaxRetryAfterDelay = 5 * time.Second
+	// DefaultIssuePageSize is the page size used when paginating issues.
+	DefaultIssuePageSize = 100
+	// maxIssuePageSize is the largest page Multica will return for issues.
+	maxIssuePageSize = 100
+	// DefaultMaxIssuePages guards against a misbehaving instance that never
+	// ends an issue listing (100 issues per page by default).
+	DefaultMaxIssuePages = 200
+	// DefaultMaxAutopilotRunsPerAutopilot bounds how many recent runs of each
+	// autopilot are included in a snapshot.
+	DefaultMaxAutopilotRunsPerAutopilot = 100
+	// DefaultAutopilotRunLookback stops paginating older autopilot runs once
+	// the instance returns history older than this window.
+	DefaultAutopilotRunLookback = 7 * 24 * time.Hour
+	// maxAutopilotRunPageSize is the largest page Multica returns for runs.
+	maxAutopilotRunPageSize = 100
+	// maxResponseBytes caps a decoded response body at 64 MiB.
+	maxResponseBytes = 64 << 20
+	// workspaceGuestsCapability tells Multica the caller can render guest
+	// members, so member listings include workspace guests.
+	workspaceGuestsCapability = "workspace-guests-v1"
+)
+
+var (
+	// ErrUnauthorized matches HTTP 401 responses via errors.Is.
+	ErrUnauthorized = errors.New("multica: unauthorized")
+	// ErrForbidden matches HTTP 403 responses via errors.Is.
+	ErrForbidden = errors.New("multica: forbidden")
+	// ErrNotFound matches HTTP 404 responses via errors.Is.
+	ErrNotFound = errors.New("multica: not found")
+	// ErrRateLimited matches HTTP 429 responses via errors.Is.
+	ErrRateLimited = errors.New("multica: rate limited")
+)
+
+// HTTPError describes a non-2xx response from the Multica instance.
+type HTTPError struct {
+	StatusCode int
+	Method     string
+	Path       string
+	Code       string
+	Message    string
+	RetryAfter time.Duration
+}
+
+// Error implements error. It never includes request headers or the PAT.
+func (e *HTTPError) Error() string {
+	msg := strings.TrimSpace(e.Message)
+	if msg == "" {
+		msg = http.StatusText(e.StatusCode)
+	}
+	if e.Code != "" && !strings.Contains(msg, e.Code) {
+		return fmt.Sprintf("multica: %s %s: HTTP %d (%s): %s", e.Method, e.Path, e.StatusCode, e.Code, msg)
+	}
+	return fmt.Sprintf("multica: %s %s: HTTP %d: %s", e.Method, e.Path, e.StatusCode, msg)
+}
+
+// Unwrap maps common status codes to sentinel errors for errors.Is.
+func (e *HTTPError) Unwrap() error {
+	switch e.StatusCode {
+	case http.StatusUnauthorized:
+		return ErrUnauthorized
+	case http.StatusForbidden:
+		return ErrForbidden
+	case http.StatusNotFound:
+		return ErrNotFound
+	case http.StatusTooManyRequests:
+		return ErrRateLimited
+	default:
+		return nil
+	}
+}
+
+// Config configures a read-only Multica API client.
+type Config struct {
+	// BaseURL is the Multica instance origin, for example
+	// http://100.79.24.69:8080. A path prefix is preserved.
+	BaseURL string
+	// Token is the instance owner PAT (mul_...).
+	Token string
+	// HTTPClient optionally overrides the HTTP client used for requests.
+	HTTPClient *http.Client
+	// Timeout bounds a single request when HTTPClient is nil.
+	// Zero or negative selects DefaultTimeout.
+	Timeout time.Duration
+	// MaxRetries is how many times a transient failure is retried.
+	// Zero selects DefaultMaxRetries (1); a negative value disables retries.
+	MaxRetries int
+	// RetryDelay is the pause before a retry when the server gives no
+	// Retry-After hint. Zero selects DefaultRetryDelay; a negative value
+	// disables waiting (useful in tests).
+	RetryDelay time.Duration
+	// IssuePageSize is the page size used when listing all issues.
+	// Zero selects DefaultIssuePageSize (100); values are clamped to 1..100.
+	IssuePageSize int
+	// MaxIssuePages bounds issue pagination. Zero selects
+	// DefaultMaxIssuePages.
+	MaxIssuePages int
+	// MaxAutopilotRunsPerAutopilot bounds the run history fetched for each
+	// autopilot by FetchSnapshot. Zero selects
+	// DefaultMaxAutopilotRunsPerAutopilot (100); a negative value removes the
+	// per-autopilot cap.
+	MaxAutopilotRunsPerAutopilot int
+	// AutopilotRunLookback stops snapshot run pagination once a page reaches
+	// history older than this window. Zero selects
+	// DefaultAutopilotRunLookback (7 days); a negative value disables the
+	// lookback cutoff.
+	AutopilotRunLookback time.Duration
+}
+
+// Client is a read-only Multica API client. It is safe for concurrent use.
 type Client struct {
-	baseURL string
-	token   string
-	http    *http.Client
+	baseURL              *url.URL
+	token                string
+	httpClient           *http.Client
+	maxRetries           int
+	retryDelay           time.Duration
+	retryWaitDisabled    bool
+	issuePageSize        int
+	maxIssuePages        int
+	maxAutopilotRuns     int
+	autopilotRunLookback time.Duration
+	now                  func() time.Time
 }
 
-// New creates a client for baseURL authenticated with token.
-func New(baseURL, token string) *Client {
+// NewClient validates cfg and creates a read-only Multica API client.
+func NewClient(cfg Config) (*Client, error) {
+	rawBase := strings.TrimSpace(cfg.BaseURL)
+	if rawBase == "" {
+		return nil, errors.New("multica: base URL is required")
+	}
+	base, err := url.Parse(rawBase)
+	if err != nil {
+		return nil, fmt.Errorf("multica: invalid base URL: %w", err)
+	}
+	if base.Scheme != "http" && base.Scheme != "https" {
+		return nil, fmt.Errorf("multica: invalid base URL scheme %q (want http or https)", base.Scheme)
+	}
+	if base.Host == "" {
+		return nil, errors.New("multica: base URL must include a host")
+	}
+	if base.RawQuery != "" || base.Fragment != "" {
+		return nil, errors.New("multica: base URL must not include a query or fragment")
+	}
+	base.Path = strings.TrimRight(base.Path, "/")
+	base.RawPath = ""
+
+	token := strings.TrimSpace(cfg.Token)
+	if token == "" {
+		return nil, errors.New("multica: owner PAT is required")
+	}
+
+	httpClient := cfg.HTTPClient
+	if httpClient == nil {
+		timeout := cfg.Timeout
+		if timeout <= 0 {
+			timeout = DefaultTimeout
+		}
+		httpClient = &http.Client{Timeout: timeout}
+	}
+
+	maxRetries := cfg.MaxRetries
+	if maxRetries == 0 {
+		maxRetries = DefaultMaxRetries
+	}
+	if maxRetries < 0 {
+		maxRetries = 0
+	}
+
+	retryDelay := cfg.RetryDelay
+	retryWaitDisabled := false
+	if retryDelay == 0 {
+		retryDelay = DefaultRetryDelay
+	}
+	if retryDelay < 0 {
+		retryDelay = 0
+		retryWaitDisabled = true
+	}
+
+	pageSize := cfg.IssuePageSize
+	if pageSize <= 0 {
+		pageSize = DefaultIssuePageSize
+	}
+	if pageSize > maxIssuePageSize {
+		pageSize = maxIssuePageSize
+	}
+
+	maxPages := cfg.MaxIssuePages
+	if maxPages <= 0 {
+		maxPages = DefaultMaxIssuePages
+	}
+
+	maxRuns := cfg.MaxAutopilotRunsPerAutopilot
+	if maxRuns == 0 {
+		maxRuns = DefaultMaxAutopilotRunsPerAutopilot
+	}
+	if maxRuns < 0 {
+		maxRuns = -1
+	}
+
+	lookback := cfg.AutopilotRunLookback
+	if lookback == 0 {
+		lookback = DefaultAutopilotRunLookback
+	}
+	if lookback < 0 {
+		lookback = -1
+	}
+
 	return &Client{
-		baseURL: strings.TrimRight(baseURL, "/"),
-		token:   token,
-		http:    &http.Client{Timeout: 12 * time.Second},
-	}
+		baseURL:              base,
+		token:                token,
+		httpClient:           httpClient,
+		maxRetries:           maxRetries,
+		retryDelay:           retryDelay,
+		retryWaitDisabled:    retryWaitDisabled,
+		issuePageSize:        pageSize,
+		maxIssuePages:        maxPages,
+		maxAutopilotRuns:     maxRuns,
+		autopilotRunLookback: lookback,
+		now:                  time.Now,
+	}, nil
 }
 
-// ServerConfig is the subset of GET /api/config used by the Hub.
-type ServerConfig struct {
-	ServerVersion string `json:"server_version"`
-	AllowSignup   bool   `json:"allow_signup"`
-}
-
-// Workspace is a Multica workspace.
-type Workspace struct {
-	ID          string `json:"id"`
-	Name        string `json:"name"`
-	Slug        string `json:"slug"`
-	Description string `json:"description"`
-	IssuePrefix string `json:"issue_prefix"`
-	CreatedAt   string `json:"created_at"`
-	UpdatedAt   string `json:"updated_at"`
-}
-
-// Member is a workspace membership.
-type Member struct {
-	ID          string `json:"id"`
-	WorkspaceID string `json:"workspace_id"`
-	UserID      string `json:"user_id"`
-	Role        string `json:"role"`
-	CreatedAt   string `json:"created_at"`
-}
-
-// Issue is a Multica issue/task.
-type Issue struct {
-	ID             string `json:"id"`
-	WorkspaceID    string `json:"workspace_id"`
-	Identifier     string `json:"identifier"`
-	Title          string `json:"title"`
-	Description    string `json:"description"`
-	Status         string `json:"status"`
-	StatusCategory string `json:"status_category"`
-	Priority       string `json:"priority"`
-	AssigneeType   string `json:"assignee_type"`
-	AssigneeID     string `json:"assignee_id"`
-	ProjectID      string `json:"project_id"`
-	ParentIssueID  string `json:"parent_issue_id"`
-	CreatedAt      string `json:"created_at"`
-	UpdatedAt      string `json:"updated_at"`
-	LastActivityAt string `json:"last_activity_at"`
-}
-
-// Agent is a Multica agent.
-type Agent struct {
-	ID          string `json:"id"`
-	WorkspaceID string `json:"workspace_id"`
-	Name        string `json:"name"`
-	Description string `json:"description"`
-	Status      string `json:"status"`
-	RuntimeMode string `json:"runtime_mode"`
-	RuntimeID   string `json:"runtime_id"`
-	Model       string `json:"model"`
-	CreatedAt   string `json:"created_at"`
-	UpdatedAt   string `json:"updated_at"`
-}
-
-// Runtime is a Multica agent runtime.
-type Runtime struct {
-	ID          string  `json:"id"`
-	WorkspaceID string  `json:"workspace_id"`
-	Name        string  `json:"name"`
-	CustomName  *string `json:"custom_name"`
-	Status      string  `json:"status"`
-	Provider    string  `json:"provider"`
-	RuntimeMode string  `json:"runtime_mode"`
-	DaemonID    string  `json:"daemon_id"`
-	DeviceInfo  string  `json:"device_info"`
-	LastSeenAt  *string `json:"last_seen_at"`
-	CreatedAt   string  `json:"created_at"`
-	UpdatedAt   string  `json:"updated_at"`
-}
-
-// Autopilot is a Multica autopilot definition.
-type Autopilot struct {
-	ID            string  `json:"id"`
-	WorkspaceID   string  `json:"workspace_id"`
-	Title         string  `json:"title"`
-	Description   string  `json:"description"`
-	Status        string  `json:"status"`
-	AssigneeType  string  `json:"assignee_type"`
-	AssigneeID    string  `json:"assignee_id"`
-	ExecutionMode string  `json:"execution_mode"`
-	LastRunAt     *string `json:"last_run_at"`
-	LastRunStatus *string `json:"last_run_status"`
-	CreatedAt     string  `json:"created_at"`
-	UpdatedAt     string  `json:"updated_at"`
-}
-
-// AutopilotRun is one autopilot execution record.
-type AutopilotRun struct {
-	ID            string  `json:"id"`
-	AutopilotID   string  `json:"autopilot_id"`
-	AutopilotName string  `json:"autopilot_title"`
-	WorkspaceID   string  `json:"workspace_id"`
-	TriggerID     string  `json:"trigger_id"`
-	Source        string  `json:"source"`
-	Status        string  `json:"status"`
-	IssueID       *string `json:"issue_id"`
-	TaskID        *string `json:"task_id"`
-	TriggeredAt   string  `json:"triggered_at"`
-	CompletedAt   *string `json:"completed_at"`
-	FailureReason *string `json:"failure_reason"`
-	ReasonCode    string  `json:"reason_code"`
-	CreatedAt     string  `json:"created_at"`
-}
-
-type issuesResponse struct {
-	Issues []Issue `json:"issues"`
-	Total  int     `json:"total"`
-}
-
-type autopilotsResponse struct {
-	Autopilots []Autopilot `json:"autopilots"`
-	Total      int         `json:"total"`
-}
-
-type autopilotRunsResponse struct {
-	Runs  []AutopilotRun `json:"runs"`
-	Total int            `json:"total"`
-}
-
-// Config reads the unauthenticated instance configuration.
-func (c *Client) Config(ctx context.Context) (*ServerConfig, error) {
-	var out ServerConfig
-	if err := c.get(ctx, "/api/config", nil, &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
-}
-
-// ListWorkspaces returns the workspaces visible to the owner token.
-func (c *Client) ListWorkspaces(ctx context.Context) ([]Workspace, error) {
-	var out []Workspace
-	if err := c.get(ctx, "/api/workspaces", nil, &out); err != nil {
-		return nil, err
-	}
-	return out, nil
-}
-
-// ListMembers returns workspace memberships for one workspace.
-func (c *Client) ListMembers(ctx context.Context, workspaceID string) ([]Member, error) {
-	var out []Member
-	if err := c.get(ctx, "/api/workspaces/"+url.PathEscape(workspaceID)+"/members", nil, &out); err != nil {
-		return nil, err
-	}
-	return out, nil
-}
-
-// ListIssues returns issues for one workspace.
-func (c *Client) ListIssues(ctx context.Context, workspaceID string) ([]Issue, int, error) {
-	var out issuesResponse
-	if err := c.get(ctx, "/api/issues", url.Values{"workspace_id": {workspaceID}}, &out); err != nil {
-		return nil, 0, err
-	}
-	total := out.Total
-	if total == 0 {
-		total = len(out.Issues)
-	}
-	return out.Issues, total, nil
-}
-
-// ListAgents returns agents for one workspace.
-func (c *Client) ListAgents(ctx context.Context, workspaceID string) ([]Agent, error) {
-	var out []Agent
-	if err := c.get(ctx, "/api/agents", url.Values{"workspace_id": {workspaceID}}, &out); err != nil {
-		return nil, err
-	}
-	return out, nil
-}
-
-// ListRuntimes returns runtimes for one workspace.
-func (c *Client) ListRuntimes(ctx context.Context, workspaceID string) ([]Runtime, error) {
-	var out []Runtime
-	if err := c.get(ctx, "/api/runtimes", url.Values{"workspace_id": {workspaceID}}, &out); err != nil {
-		return nil, err
-	}
-	return out, nil
-}
-
-// ListAutopilots returns autopilots for one workspace.
-func (c *Client) ListAutopilots(ctx context.Context, workspaceID string) ([]Autopilot, error) {
-	var out autopilotsResponse
-	if err := c.get(ctx, "/api/autopilots", url.Values{"workspace_id": {workspaceID}}, &out); err != nil {
-		return nil, err
-	}
-	return out.Autopilots, nil
-}
-
-// ListAutopilotRuns returns execution records for one autopilot.
-func (c *Client) ListAutopilotRuns(ctx context.Context, workspaceID, autopilotID string) ([]AutopilotRun, error) {
-	var out autopilotRunsResponse
-	path := "/api/autopilots/" + url.PathEscape(autopilotID) + "/runs"
-	if err := c.get(ctx, path, url.Values{"workspace_id": {workspaceID}}, &out); err != nil {
-		return nil, err
-	}
-	return out.Runs, nil
-}
-
-func (c *Client) get(ctx context.Context, path string, query url.Values, out any) error {
-	target := c.baseURL + path
-	if len(query) > 0 {
-		target += "?" + query.Encode()
-	}
+func (c *Client) get(ctx context.Context, path string, query url.Values, workspaceID string, out any, extraHeaders ...map[string]string) error {
+	endpoint := c.resolve(path, query)
+	attempts := c.maxRetries + 1
 	var lastErr error
-	for attempt := 0; attempt < 2; attempt++ {
-		if attempt > 0 {
-			select {
-			case <-ctx.Done():
-				return ctx.Err()
-			case <-time.After(300 * time.Millisecond):
+
+	for attempt := 0; attempt < attempts; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+		if err != nil {
+			return fmt.Errorf("multica: build GET %s: %w", path, err)
+		}
+		req.Header.Set("Authorization", "Bearer "+c.token)
+		req.Header.Set("Accept", "application/json")
+		req.Header.Set("User-Agent", "multica-hub")
+		if workspaceID != "" {
+			req.Header.Set("X-Workspace-ID", workspaceID)
+		}
+		for _, headers := range extraHeaders {
+			for key, value := range headers {
+				req.Header.Set(key, value)
 			}
 		}
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
+
+		resp, err := c.httpClient.Do(req)
 		if err != nil {
-			return fmt.Errorf("build request: %w", err)
+			lastErr = fmt.Errorf("multica: GET %s: %w", path, err)
+			if attempt < attempts-1 {
+				if err := ctx.Err(); err != nil {
+					return err
+				}
+				if waitErr := sleepContext(ctx, c.retryDelay); waitErr != nil {
+					return waitErr
+				}
+				continue
+			}
+			return lastErr
 		}
-		if c.token != "" {
-			req.Header.Set("Authorization", "Bearer "+c.token)
+
+		body, readErr := readResponseBody(resp.Body)
+		closeErr := resp.Body.Close()
+		if readErr == nil && closeErr != nil {
+			readErr = closeErr
 		}
-		req.Header.Set("Accept", "application/json")
-		resp, err := c.http.Do(req)
-		if err != nil {
-			lastErr = fmt.Errorf("request %s: %w", path, err)
-			continue
-		}
-		body, readErr := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
-		resp.Body.Close()
 		if readErr != nil {
-			lastErr = fmt.Errorf("read %s: %w", path, readErr)
-			continue
+			lastErr = fmt.Errorf("multica: GET %s: read response: %w", path, readErr)
+			if attempt < attempts-1 {
+				if err := ctx.Err(); err != nil {
+					return err
+				}
+				if waitErr := sleepContext(ctx, c.retryDelay); waitErr != nil {
+					return waitErr
+				}
+				continue
+			}
+			return lastErr
 		}
-		if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+
+		if resp.StatusCode >= http.StatusOK && resp.StatusCode < http.StatusMultipleChoices {
+			if out == nil || len(bytes.TrimSpace(body)) == 0 {
+				return nil
+			}
 			if err := json.Unmarshal(body, out); err != nil {
-				return fmt.Errorf("decode %s: %w", path, err)
+				return fmt.Errorf("multica: GET %s: decode response: %w", path, err)
 			}
 			return nil
 		}
-		lastErr = fmt.Errorf("%s returned HTTP %d: %s", path, resp.StatusCode, truncate(string(body), 200))
-		if resp.StatusCode < 500 && resp.StatusCode != http.StatusTooManyRequests {
-			return lastErr
+
+		httpErr := newHTTPError(resp.StatusCode, http.MethodGet, path, resp.Header, body)
+		lastErr = httpErr
+		if attempt < attempts-1 && isRetryableStatus(resp.StatusCode) {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if waitErr := sleepContext(ctx, c.retryWait(httpErr.RetryAfter)); waitErr != nil {
+				return waitErr
+			}
+			continue
 		}
+		return httpErr
 	}
-	if lastErr == nil {
-		lastErr = errors.New("request failed")
-	}
+
 	return lastErr
 }
 
-func truncate(value string, max int) string {
-	value = strings.TrimSpace(value)
-	if len(value) <= max {
-		return value
+// resolve builds the request URL. path must be an already path-escaped
+// absolute path such as "/api/workspaces"; it is appended to the base URL's
+// path prefix.
+func (c *Client) resolve(path string, query url.Values) string {
+	u := *c.baseURL
+	u.RawPath = strings.TrimRight(c.baseURL.EscapedPath(), "/") + path
+	if unescaped, err := url.PathUnescape(u.RawPath); err == nil {
+		u.Path = unescaped
+	} else {
+		u.Path = u.RawPath
+		u.RawPath = ""
 	}
-	return value[:max] + "..."
+	if len(query) > 0 {
+		u.RawQuery = query.Encode()
+	} else {
+		u.RawQuery = ""
+	}
+	return u.String()
+}
+
+func (c *Client) retryWait(retryAfter time.Duration) time.Duration {
+	if c.retryWaitDisabled {
+		return 0
+	}
+	wait := c.retryDelay
+	if retryAfter > wait {
+		wait = retryAfter
+	}
+	if wait > MaxRetryAfterDelay {
+		wait = MaxRetryAfterDelay
+	}
+	return wait
+}
+
+func isRetryableStatus(status int) bool {
+	switch status {
+	case http.StatusRequestTimeout,
+		http.StatusTooManyRequests,
+		http.StatusInternalServerError,
+		http.StatusBadGateway,
+		http.StatusServiceUnavailable,
+		http.StatusGatewayTimeout:
+		return true
+	default:
+		return false
+	}
+}
+
+func readResponseBody(r io.Reader) ([]byte, error) {
+	data, err := io.ReadAll(io.LimitReader(r, maxResponseBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > maxResponseBytes {
+		return nil, fmt.Errorf("response exceeds %d bytes", maxResponseBytes)
+	}
+	return data, nil
+}
+
+func newHTTPError(status int, method, path string, header http.Header, body []byte) *HTTPError {
+	e := &HTTPError{
+		StatusCode: status,
+		Method:     method,
+		Path:       path,
+		RetryAfter: parseRetryAfter(header.Get("Retry-After")),
+	}
+	trimmed := strings.TrimSpace(string(body))
+	if trimmed != "" {
+		var envelope struct {
+			Error   string `json:"error"`
+			Code    string `json:"code"`
+			Message string `json:"message"`
+		}
+		if json.Unmarshal(body, &envelope) == nil {
+			e.Code = envelope.Code
+			switch {
+			case envelope.Error != "":
+				e.Message = envelope.Error
+			case envelope.Message != "":
+				e.Message = envelope.Message
+			}
+		}
+		if e.Message == "" {
+			e.Message = truncateMessage(trimmed)
+		}
+	}
+	if e.Message == "" {
+		e.Message = http.StatusText(status)
+	}
+	return e
+}
+
+func parseRetryAfter(value string) time.Duration {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return 0
+	}
+	if seconds, err := strconv.Atoi(value); err == nil {
+		if seconds <= 0 {
+			return 0
+		}
+		return time.Duration(seconds) * time.Second
+	}
+	if t, err := http.ParseTime(value); err == nil {
+		if wait := time.Until(t); wait > 0 {
+			return wait
+		}
+	}
+	return 0
+}
+
+func truncateMessage(s string) string {
+	const limit = 512
+	s = strings.Join(strings.Fields(s), " ")
+	if len(s) <= limit {
+		return s
+	}
+	runes := []rune(s)
+	if len(runes) <= limit {
+		return s
+	}
+	return string(runes[:limit]) + "…"
+}
+
+func sleepContext(ctx context.Context, d time.Duration) error {
+	if d <= 0 {
+		return nil
+	}
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
 }

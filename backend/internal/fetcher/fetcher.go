@@ -9,7 +9,6 @@ import (
 	"log"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/sarices/multica-hub/backend/internal/instance"
 	"github.com/sarices/multica-hub/backend/internal/multica"
@@ -142,8 +141,10 @@ func (f *Fetcher) ListTargets(ctx context.Context) ([]poller.Target, error) {
 	return targets, nil
 }
 
-// FetchSnapshot validates the instance version, then reads workspaces, members,
-// issues, agents, runtimes, autopilots and autopilot runs from the Multica API.
+// FetchSnapshot validates the instance version, then reads a complete snapshot
+// through the read-only Multica client. The version is rechecked on every
+// fetch so an unsupported instance never reaches its Multica API and a later
+// database upgrade can clear a previous rejection.
 func (f *Fetcher) FetchSnapshot(ctx context.Context, target poller.Target) (poller.Snapshot, error) {
 	view, err := f.registry.Get(ctx, target.ID)
 	if err != nil {
@@ -171,130 +172,90 @@ func (f *Fetcher) FetchSnapshot(ctx context.Context, target poller.Target) (poll
 		}
 	}
 
-	client := multica.New(view.APIURL, creds.OwnerPAT)
-	workspaces, err := client.ListWorkspaces(ctx)
+	client, err := multica.NewClient(multica.Config{
+		BaseURL: view.APIURL,
+		Token:   creds.OwnerPAT,
+	})
 	if err != nil {
-		return poller.Snapshot{}, fmt.Errorf("list workspaces: %w", err)
+		return poller.Snapshot{}, fmt.Errorf("create Multica client: %w", err)
 	}
-	snapshot := poller.Snapshot{}
-	for _, ws := range workspaces {
-		if err := ctx.Err(); err != nil {
-			return poller.Snapshot{}, err
-		}
-		snapshot.Workspaces = append(snapshot.Workspaces, poller.Workspace{
+	snapshot, err := client.FetchSnapshot(ctx)
+	if err != nil {
+		return poller.Snapshot{}, fmt.Errorf("fetch Multica snapshot: %w", err)
+	}
+	return mapSnapshot(snapshot), nil
+}
+
+func mapSnapshot(in *multica.Snapshot) poller.Snapshot {
+	out := poller.Snapshot{}
+	if in == nil {
+		return out
+	}
+	out.Workspaces = make([]poller.Workspace, 0, len(in.Workspaces))
+	for _, ws := range in.Workspaces {
+		out.Workspaces = append(out.Workspaces, poller.Workspace{
 			ID: ws.ID, Name: ws.Name, Slug: ws.Slug, Description: ws.Description,
-			IssuePrefix: ws.IssuePrefix, CreatedAt: parseTime(ws.CreatedAt), UpdatedAt: parseTime(ws.UpdatedAt),
+			IssuePrefix: ws.IssuePrefix, CreatedAt: ws.CreatedAt, UpdatedAt: ws.UpdatedAt,
 		})
-		if members, err := client.ListMembers(ctx, ws.ID); err == nil {
-			for _, m := range members {
-				snapshot.Members = append(snapshot.Members, poller.Member{
-					ID: m.ID, WorkspaceID: m.WorkspaceID, UserID: m.UserID, Role: m.Role, CreatedAt: parseTime(m.CreatedAt),
-				})
-			}
-		}
-		if issues, _, err := client.ListIssues(ctx, ws.ID); err == nil {
-			for _, issue := range issues {
-				snapshot.Issues = append(snapshot.Issues, poller.Issue{
-					ID: issue.ID, WorkspaceID: firstNonEmpty(issue.WorkspaceID, ws.ID),
-					Identifier: issue.Identifier, Title: issue.Title, Description: issue.Description,
-					Status: issue.Status, Priority: issue.Priority,
-					AssigneeType: issue.AssigneeType, AssigneeID: issue.AssigneeID,
-					ProjectID: issue.ProjectID, ParentIssueID: issue.ParentIssueID,
-					CreatedAt: parseTime(issue.CreatedAt), UpdatedAt: parseTime(issue.UpdatedAt),
-					LastActivityAt: parseTime(issue.LastActivityAt),
-				})
-			}
-		}
-		if agents, err := client.ListAgents(ctx, ws.ID); err == nil {
-			for _, agent := range agents {
-				snapshot.Agents = append(snapshot.Agents, poller.Agent{
-					ID: agent.ID, WorkspaceID: firstNonEmpty(agent.WorkspaceID, ws.ID), Name: agent.Name,
-					Description: agent.Description, Status: agent.Status, RuntimeMode: agent.RuntimeMode,
-					RuntimeID: agent.RuntimeID, Model: agent.Model,
-					CreatedAt: parseTime(agent.CreatedAt), UpdatedAt: parseTime(agent.UpdatedAt),
-				})
-			}
-		}
-		if runtimes, err := client.ListRuntimes(ctx, ws.ID); err == nil {
-			for _, rt := range runtimes {
-				name := rt.Name
-				if rt.CustomName != nil && strings.TrimSpace(*rt.CustomName) != "" {
-					name = *rt.CustomName
-				}
-				snapshot.Runtimes = append(snapshot.Runtimes, poller.Runtime{
-					ID: rt.ID, WorkspaceID: firstNonEmpty(rt.WorkspaceID, ws.ID), Name: name,
-					Status: rt.Status, RuntimeMode: rt.RuntimeMode, Provider: rt.Provider,
-					DaemonID: rt.DaemonID, DeviceInfo: rt.DeviceInfo,
-					LastSeenAt: parseTimePtr(rt.LastSeenAt),
-					CreatedAt:  parseTime(rt.CreatedAt), UpdatedAt: parseTime(rt.UpdatedAt),
-				})
-			}
-		}
-		if autopilots, err := client.ListAutopilots(ctx, ws.ID); err == nil {
-			for _, ap := range autopilots {
-				lastRunAt := parseTimePtr(ap.LastRunAt)
-				snapshot.Autopilots = append(snapshot.Autopilots, poller.Autopilot{
-					ID: ap.ID, WorkspaceID: firstNonEmpty(ap.WorkspaceID, ws.ID), Title: ap.Title,
-					Description: ap.Description, Status: ap.Status,
-					AssigneeType: ap.AssigneeType, AssigneeID: ap.AssigneeID,
-					ExecutionMode: ap.ExecutionMode, LastRunAt: lastRunAt,
-					CreatedAt: parseTime(ap.CreatedAt), UpdatedAt: parseTime(ap.UpdatedAt),
-				})
-				runs, err := client.ListAutopilotRuns(ctx, ws.ID, ap.ID)
-				if err != nil {
-					continue
-				}
-				for _, run := range runs {
-					item := poller.AutopilotRun{
-						ID: run.ID, AutopilotID: run.AutopilotID,
-						AutopilotName: firstNonEmpty(run.AutopilotName, ap.Title),
-						WorkspaceID:   firstNonEmpty(run.WorkspaceID, ws.ID),
-						TriggerID:     run.TriggerID, Source: run.Source, Status: run.Status,
-						IssueID: derefString(run.IssueID), TaskID: derefString(run.TaskID),
-						FailureReason: derefString(run.FailureReason), ReasonCode: run.ReasonCode,
-						TriggeredAt: parseTime(run.TriggeredAt), CompletedAt: parseTimePtr(run.CompletedAt),
-						CreatedAt: parseTime(run.CreatedAt),
-					}
-					snapshot.AutopilotRuns = append(snapshot.AutopilotRuns, item)
-				}
-			}
-		}
 	}
-	return snapshot, nil
-}
-
-func parseTime(raw string) time.Time {
-	raw = strings.TrimSpace(raw)
-	if raw == "" {
-		return time.Time{}
+	out.Members = make([]poller.Member, 0, len(in.Members))
+	for _, m := range in.Members {
+		out.Members = append(out.Members, poller.Member{
+			ID: m.ID, WorkspaceID: m.WorkspaceID, UserID: m.UserID, Role: m.Role, CreatedAt: m.CreatedAt,
+		})
 	}
-	for _, layout := range []string{time.RFC3339Nano, time.RFC3339} {
-		if t, err := time.Parse(layout, raw); err == nil {
-			return t.UTC()
+	out.Issues = make([]poller.Issue, 0, len(in.Issues))
+	for _, issue := range in.Issues {
+		out.Issues = append(out.Issues, poller.Issue{
+			ID: issue.ID, WorkspaceID: issue.WorkspaceID,
+			Identifier: issue.Identifier, Title: issue.Title, Description: issue.Description,
+			Status: issue.Status, Priority: issue.Priority,
+			AssigneeType: issue.AssigneeType, AssigneeID: issue.AssigneeID, AssigneeName: issue.AssigneeName,
+			ProjectID: issue.ProjectID, ParentIssueID: issue.ParentIssueID,
+			CreatedAt: issue.CreatedAt, UpdatedAt: issue.UpdatedAt, LastActivityAt: issue.LastActivityAt,
+		})
+	}
+	out.Agents = make([]poller.Agent, 0, len(in.Agents))
+	for _, agent := range in.Agents {
+		out.Agents = append(out.Agents, poller.Agent{
+			ID: agent.ID, WorkspaceID: agent.WorkspaceID, Name: agent.Name,
+			Description: agent.Description, Status: agent.Status, RuntimeMode: agent.RuntimeMode,
+			RuntimeID: agent.RuntimeID, Model: agent.Model,
+			CreatedAt: agent.CreatedAt, UpdatedAt: agent.UpdatedAt,
+		})
+	}
+	out.Runtimes = make([]poller.Runtime, 0, len(in.Runtimes))
+	for _, rt := range in.Runtimes {
+		name := rt.Name
+		if strings.TrimSpace(rt.CustomName) != "" {
+			name = rt.CustomName
 		}
+		out.Runtimes = append(out.Runtimes, poller.Runtime{
+			ID: rt.ID, WorkspaceID: rt.WorkspaceID, Name: name,
+			Status: rt.Status, RuntimeMode: rt.RuntimeMode, Provider: rt.Provider,
+			DaemonID: rt.DaemonID, DeviceInfo: rt.DeviceInfo,
+			LastSeenAt: rt.LastSeenAt, CreatedAt: rt.CreatedAt, UpdatedAt: rt.UpdatedAt,
+		})
 	}
-	return time.Time{}
-}
-
-func parseTimePtr(raw *string) time.Time {
-	if raw == nil {
-		return time.Time{}
+	out.Autopilots = make([]poller.Autopilot, 0, len(in.Autopilots))
+	for _, ap := range in.Autopilots {
+		out.Autopilots = append(out.Autopilots, poller.Autopilot{
+			ID: ap.ID, WorkspaceID: ap.WorkspaceID, Title: ap.Title,
+			Description: ap.Description, Status: ap.Status,
+			AssigneeType: ap.AssigneeType, AssigneeID: ap.AssigneeID,
+			ExecutionMode: ap.ExecutionMode, LastRunAt: ap.LastRunAt,
+			CreatedAt: ap.CreatedAt, UpdatedAt: ap.UpdatedAt,
+		})
 	}
-	return parseTime(*raw)
-}
-
-func derefString(raw *string) string {
-	if raw == nil {
-		return ""
+	out.AutopilotRuns = make([]poller.AutopilotRun, 0, len(in.AutopilotRuns))
+	for _, run := range in.AutopilotRuns {
+		out.AutopilotRuns = append(out.AutopilotRuns, poller.AutopilotRun{
+			ID: run.ID, AutopilotID: run.AutopilotID, AutopilotName: run.AutopilotName,
+			WorkspaceID: run.WorkspaceID, TriggerID: run.TriggerID, Source: run.Source,
+			Status: run.Status, IssueID: run.IssueID, TaskID: run.TaskID,
+			FailureReason: run.FailureReason, ReasonCode: run.ReasonCode,
+			TriggeredAt: run.TriggeredAt, CompletedAt: run.CompletedAt, CreatedAt: run.CreatedAt,
+		})
 	}
-	return *raw
-}
-
-func firstNonEmpty(values ...string) string {
-	for _, value := range values {
-		if strings.TrimSpace(value) != "" {
-			return value
-		}
-	}
-	return ""
+	return out
 }

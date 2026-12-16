@@ -75,7 +75,7 @@ npm ci
 npm run dev
 ```
 
-Vite 监听 `0.0.0.0:5173`，访问 <http://localhost:5173>。总览页（`/`）请求 `/api/overview` 展示 KPI、任务状态分布、异常提醒与最近任务动态；实例页（`/instances`）请求 `/api/instances` 展示统计卡、可搜索分页的实例表与只读的「添加实例」入口；任务页（`/tasks`）请求 `/api/tasks` 展示状态筛选（含各状态计数）、任务表与分页；左侧导航提供「总览 / 实例 / 任务 / Autopilot / 运行时」五个路由，页面每 60 秒自动刷新一次（总览以接口返回的 `refresh_interval_seconds` 为准，实例页与任务页默认 60 秒）。Autopilot、运行时页面当前为阶段 2 占位。
+Vite 监听 `0.0.0.0:5173`，访问 <http://localhost:5173>。总览页（`/`）请求 `/api/overview` 展示 KPI、任务状态分布、异常提醒与最近任务动态；实例页（`/instances`）请求 `/api/instances` 展示统计卡、可搜索分页的实例表与只读的「添加实例」入口；任务页（`/tasks`）请求 `/api/tasks` 展示状态筛选（含各状态计数）、任务表与分页；Autopilot 页（`/autopilot`）请求 `/api/autopilot-runs` 展示运行记录、状态筛选与分页；运行时页（`/runtimes`）请求 `/api/runtimes` 展示在线/离线/执行中统计卡与运行时列表，支持搜索、状态筛选与分页。左侧导航提供「总览 / 实例 / 任务 / Autopilot / 运行时」五个路由，页面每 60 秒自动刷新一次（总览以接口返回的 `refresh_interval_seconds` 为准，其余页面默认 60 秒）。
 
 默认代理目标为 `http://127.0.0.1:8080`。后端不在默认地址时，可以通过 `VITE_API_PROXY_TARGET` 覆盖：
 

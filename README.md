@@ -133,7 +133,8 @@ Compose 以只读根文件系统（`/data` 卷可写）、`no-new-privileges` �
 
 ### 部署方式
 
-- **前端在 GitHub Actions Runner 上从源码构建**：工作流先用 `actions/setup-node@v4`（Node 22）执行 `cd web && npm ci && npm run build` 生成 `web/dist`；构建失败会直接终止工作流，不会进入 SSH/部署步骤。
+- **前端在 GitHub Actions Runner 上从源码构建**：工作流拆成 `build-web` 和 `deploy` 两个 job（`deploy` 通过 `needs: build-web` 依赖前者）；`build-web` 用 `actions/setup-node@v4`（Node 22）执行 `cd web && npm ci && npm run build` 生成 `web/dist` 并上传 artifact；构建失败时 `deploy` job 不会启动，不会进入 SSH/部署步骤。
+- `deploy` job 下载 `web-dist` artifact 到 `web/dist` 后再执行部署脚本，脚本会在本地校验 `web/dist/index.html` 是否存在。
 - 前端源码不会上传到 atelier：`deploy/deploy-to-atelier.sh` 用 `rsync` 同步仓库时只带 `web/dist/`，并把 atelier 上遗留的前端源码目录清理掉，部署前校验远端 `web/` 下只有 `dist`。
 - 后端仍在 atelier 上构建：同步会用 `deploy/atelier/docker-compose.yml` 更新 `/data/docker/multica-hub/docker-compose.yml`，以 `VERSION=<commit SHA>` 使用 `deploy/atelier/Dockerfile` 执行 `docker compose build`（仅编译 Go 后端并复制 Runner 产出的 `web/dist`）和 `docker compose up -d --remove-orphans`，重建并重启 `multica-hub` 容器。
 - 部署不会覆盖 atelier 上已有的 `/data/docker/multica-hub/.env` 和 `/data/docker/multica-hub/data/`；脚本会校验部署前后 `.env` 的 SHA-256 保持一致。

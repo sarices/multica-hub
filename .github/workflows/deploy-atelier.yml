@@ -14,14 +14,10 @@ permissions:
   contents: read
 
 jobs:
-  deploy:
-    name: Deploy Multica Hub
+  build-web:
+    name: Build frontend
     runs-on: ubuntu-latest
-    timeout-minutes: 20
-    env:
-      ATELIER_HOST: 122.152.224.55
-      ATELIER_USER: root
-      HUB_HEALTH_URL: http://100.79.24.69:3100
+    timeout-minutes: 10
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -39,6 +35,33 @@ jobs:
           npm ci --no-audit --no-fund
           npm run build
           test -f dist/index.html
+
+      - name: Upload frontend build
+        uses: actions/upload-artifact@v4
+        with:
+          name: web-dist
+          path: web/dist
+          if-no-files-found: error
+          retention-days: 1
+
+  deploy:
+    name: Deploy Multica Hub
+    needs: build-web
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      ATELIER_HOST: 122.152.224.55
+      ATELIER_USER: root
+      HUB_HEALTH_URL: http://100.79.24.69:3100
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download frontend build
+        uses: actions/download-artifact@v4
+        with:
+          name: web-dist
+          path: web/dist
 
       - name: Validate deployment secret
         env:

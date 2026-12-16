@@ -1,10 +1,8 @@
 package instance
 
 import (
-	"context"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -52,64 +50,6 @@ func TestChangeHookFiresOnCreateUpdateDeleteNotGet(t *testing.T) {
 		t.Fatalf("delete = %d", resp.StatusCode)
 	}
 	waitForCount(t, &changes, 3)
-}
-
-func TestCreateAndUpdateVersionValidators(t *testing.T) {
-	env := newTestEnv(t)
-	handler := NewHandler(env.service, nil)
-	handler.SetCreateValidator(func(ctx context.Context, in CreateInput) (string, error) {
-		if in.DBName == "unsupported" {
-			return "", &VersionError{Code: "unsupported_version", Message: "unsupported Multica version v0.15.0"}
-		}
-		return "v0.16.0", nil
-	})
-	handler.SetUpdateValidator(func(ctx context.Context, id string, in UpdateInput) (string, error) {
-		if in.DBHost != nil && *in.DBHost == "bad-host" {
-			return "", &VersionError{Code: "unsupported_version", Message: "bad db"}
-		}
-		if in.DBHost != nil {
-			return "v0.16.1", nil
-		}
-		return "", nil
-	})
-	mux := http.NewServeMux()
-	handler.Register(mux)
-	server := httptest.NewServer(mux)
-	t.Cleanup(server.Close)
-	client := &apiClient{t: t, server: server, env: env}
-
-	resp, payload := client.do(http.MethodPost, "/api/instances", map[string]any{
-		"name": "bad", "api_url": "http://100.79.24.69:8080", "owner_pat": testPAT,
-		"db_host": "127.0.0.1", "db_name": "unsupported", "db_user": "multica",
-	})
-	if resp.StatusCode != http.StatusUnprocessableEntity || !strings.Contains(string(payload), "unsupported_version") {
-		t.Fatalf("unsupported create = %d %s", resp.StatusCode, payload)
-	}
-
-	resp, payload = client.do(http.MethodPost, "/api/instances", map[string]any{
-		"name": "good", "api_url": "http://100.79.24.69:8080", "owner_pat": testPAT,
-		"db_host": "127.0.0.1", "db_name": "multica", "db_user": "multica",
-	})
-	if resp.StatusCode != http.StatusCreated {
-		t.Fatalf("create = %d %s", resp.StatusCode, payload)
-	}
-	created := decodeMap(t, payload)
-	if created["version"] != "v0.16.0" {
-		t.Fatalf("create did not persist detected version: %s", payload)
-	}
-	id := created["id"].(string)
-
-	resp, payload = client.do(http.MethodPatch, "/api/instances/"+id, map[string]any{"db_host": "bad-host"})
-	if resp.StatusCode != http.StatusUnprocessableEntity || !strings.Contains(string(payload), "unsupported_version") {
-		t.Fatalf("bad update = %d %s", resp.StatusCode, payload)
-	}
-	resp, payload = client.do(http.MethodPatch, "/api/instances/"+id, map[string]any{"db_host": "good-host"})
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("good update = %d %s", resp.StatusCode, payload)
-	}
-	if decodeMap(t, payload)["version"] != "v0.16.1" {
-		t.Fatalf("update did not store detected version: %s", payload)
-	}
 }
 
 func waitForCount(t *testing.T, counter *atomic.Int32, want int32) {

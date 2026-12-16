@@ -104,17 +104,6 @@ type ValidationError struct {
 	Fields map[string]string
 }
 
-// VersionError is returned when an instance database cannot be accepted by the
-// Multica version gate (unsupported schema or unreachable database).
-type VersionError struct {
-	Code    string
-	Message string
-}
-
-func (e *VersionError) Error() string {
-	return e.Message
-}
-
 func (e *ValidationError) Error() string {
 	if len(e.Fields) == 0 {
 		return "validation failed"

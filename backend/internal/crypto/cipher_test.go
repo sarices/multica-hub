@@ -64,13 +64,13 @@ func TestDecryptRejectsTamperingWrongAADAndWrongKey(t *testing.T) {
 		t.Fatalf("Encrypt: %v", err)
 	}
 
-	tampered := []byte(token)
-	if tampered[len(tampered)-1] == 'A' {
-		tampered[len(tampered)-1] = 'B'
-	} else {
-		tampered[len(tampered)-1] = 'A'
+	raw, err := base64.RawURLEncoding.DecodeString(strings.TrimPrefix(token, tokenPrefix))
+	if err != nil {
+		t.Fatalf("decode token: %v", err)
 	}
-	if _, err := cipher.Decrypt(string(tampered), aad); err == nil {
+	raw[nonceSize] ^= 0xff
+	tampered := tokenPrefix + base64.RawURLEncoding.EncodeToString(raw)
+	if _, err := cipher.Decrypt(tampered, aad); err == nil {
 		t.Fatal("expected tampered ciphertext to fail")
 	}
 	if _, err := cipher.Decrypt(token, []byte("other-aad")); err == nil {

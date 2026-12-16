@@ -21,14 +21,12 @@ type Config struct {
 	CORSOrigins       []string
 	StaticDir         string
 	PollInterval      time.Duration
+	RequestTimeout    time.Duration
 }
 
 // Load reads configuration from the process environment.
 func Load() (Config, error) {
-	addr := strings.TrimSpace(os.Getenv("HUB_ADDR"))
-	if addr == "" {
-		addr = defaultAddr
-	}
+	addr := envOr("HUB_ADDR", defaultAddr)
 	if _, _, err := net.SplitHostPort(addr); err != nil {
 		return Config{}, fmt.Errorf("invalid HUB_ADDR %q: %w", addr, err)
 	}
@@ -42,7 +40,8 @@ func Load() (Config, error) {
 		EncryptionKeyFile: strings.TrimSpace(os.Getenv("HUB_ENCRYPTION_KEY_FILE")),
 		CORSOrigins:       splitCSV(envOr("HUB_CORS_ORIGINS", "*")),
 		StaticDir:         strings.TrimSpace(os.Getenv("HUB_STATIC_DIR")),
-		PollInterval:      time.Minute,
+		PollInterval:      60 * time.Second,
+		RequestTimeout:    15 * time.Second,
 	}
 	if cfg.EncryptionKeyFile == "" {
 		cfg.EncryptionKeyFile = filepath.Join(dataDir, "master.key")
@@ -53,6 +52,16 @@ func Load() (Config, error) {
 			return Config{}, fmt.Errorf("HUB_POLL_INTERVAL must be a positive duration, got %q", raw)
 		}
 		cfg.PollInterval = parsed
+	}
+	if raw := strings.TrimSpace(os.Getenv("HUB_REQUEST_TIMEOUT")); raw != "" {
+		parsed, err := time.ParseDuration(raw)
+		if err != nil || parsed <= 0 {
+			return Config{}, fmt.Errorf("HUB_REQUEST_TIMEOUT must be a positive duration, got %q", raw)
+		}
+		cfg.RequestTimeout = parsed
+	}
+	if cfg.DBPath == "" {
+		return Config{}, fmt.Errorf("HUB_DB_PATH must not be empty")
 	}
 	return cfg, nil
 }

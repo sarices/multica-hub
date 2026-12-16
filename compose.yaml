@@ -13,11 +13,15 @@ services:
       - "${HUB_BIND_IP:-0.0.0.0}:${HUB_PORT:-3100}:3100"
     environment:
       HUB_ADDR: 0.0.0.0:3100
-      HUB_DATA_DIR: /app/data
       HUB_STATIC_DIR: /app/web/dist
+      HUB_DATA_DIR: /app/data
+      HUB_POLL_INTERVAL: ${HUB_POLL_INTERVAL:-60s}
+      HUB_REQUEST_TIMEOUT: ${HUB_REQUEST_TIMEOUT:-15s}
+      HUB_ENCRYPTION_KEY: ${HUB_ENCRYPTION_KEY:-}
+      HUB_CORS_ORIGINS: ${HUB_CORS_ORIGINS:-*}
       TZ: ${TZ:-Asia/Shanghai}
     volumes:
-      - ./data:/app/data
+      - hub-data:/app/data
     read_only: true
     tmpfs:
       - /tmp
@@ -29,3 +33,6 @@ services:
       timeout: 3s
       start_period: 5s
       retries: 5
+
+volumes:
+  hub-data:

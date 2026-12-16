@@ -29,10 +29,10 @@ export default function App() {
     try {
       const [ov, inst, iss, ap, rt] = await Promise.all([
         apiGet("/api/overview"),
-        apiGet("/api/instances"),
-        apiGet("/api/issues"),
-        apiGet("/api/autopilots"),
-        apiGet("/api/runtimes"),
+        apiGet("/api/instances?limit=500"),
+        apiGet("/api/issues?limit=500"),
+        apiGet("/api/autopilot-runs?limit=500"),
+        apiGet("/api/runtimes?limit=500"),
       ]);
       setOverview(ov);
       setInstances(inst.instances || []);

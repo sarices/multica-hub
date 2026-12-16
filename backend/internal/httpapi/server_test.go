@@ -213,6 +213,36 @@ func TestNewRejectsMissingStaticIndex(t *testing.T) {
 	}
 }
 
+func TestRegisteredRoutesTakePrecedenceOverFallback(t *testing.T) {
+	handler, err := New(Options{
+		Version:   "test",
+		StaticDir: writeTestFrontend(t),
+		Register: func(mux *http.ServeMux) {
+			mux.HandleFunc("GET /api/registered", func(w http.ResponseWriter, r *http.Request) {
+				writeJSON(w, r, http.StatusOK, map[string]string{"status": "registered"})
+			})
+		},
+	})
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+	server := handler.Handler()
+
+	request := httptest.NewRequest(http.MethodGet, "/api/registered", nil)
+	response := httptest.NewRecorder()
+	server.ServeHTTP(response, request)
+	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"status":"registered"`) {
+		t.Fatalf("registered route = %d %q", response.Code, response.Body.String())
+	}
+
+	request = httptest.NewRequest(http.MethodGet, "/api/not-registered", nil)
+	response = httptest.NewRecorder()
+	server.ServeHTTP(response, request)
+	if response.Code != http.StatusNotFound || !strings.Contains(response.Body.String(), `"code":"not_found"`) {
+		t.Fatalf("unknown API route = %d %q", response.Code, response.Body.String())
+	}
+}
+
 func TestStaticHandlerDoesNotEscapeRoot(t *testing.T) {
 	parent := t.TempDir()
 	staticDir := filepath.Join(parent, "dist")

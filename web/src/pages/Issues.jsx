@@ -4,15 +4,16 @@ import { StatusPill } from "./Overview.jsx";
 
 export default function Issues({ issues }) {
   const [filter, setFilter] = useState("all");
+  const categoryOf = (issue) => issue.status_category || issue.status || "";
   const filtered = useMemo(() => {
     if (filter === "all") return issues;
-    return issues.filter((issue) => issue.status_category === filter || (filter === "stale" && issue.stale));
+    return issues.filter((issue) => categoryOf(issue) === filter || (filter === "stale" && issue.stale));
   }, [issues, filter]);
 
   const counts = {
     all: issues.length,
-    in_progress: issues.filter((i) => i.status_category === "in_progress").length,
-    blocked: issues.filter((i) => i.status_category === "blocked").length,
+    in_progress: issues.filter((i) => categoryOf(i) === "in_progress").length,
+    blocked: issues.filter((i) => categoryOf(i) === "blocked").length,
     stale: issues.filter((i) => i.stale).length,
   };
 
@@ -54,7 +55,7 @@ export default function Issues({ issues }) {
                 <td>{issue.title}</td>
                 <td>{issue.instance_name}</td>
                 <td>
-                  <StatusPill status={issue.status_category} stale={issue.stale} />
+                  <StatusPill status={categoryOf(issue)} stale={issue.stale} />
                 </td>
                 <td>{issue.priority || "—"}</td>
                 <td className="muted">{formatTime(issue.updated_at)}</td>

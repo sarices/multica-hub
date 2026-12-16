@@ -2,13 +2,7 @@
 
 面向自建 Multica 实例的独立多实例管理后台。仓库采用 `backend/` + `web/` 的 monorepo 结构：后端使用 Go，前端使用 React + Vite。
 
-当前 M1 运行面提供：
-
-- 实例注册与凭据管理：Owner PAT / 数据库密码使用 AES-256-GCM 加密后落 SQLite，接口只返回 `has_owner_pat` / `has_db_password`。
-- 版本检测与门控：读取实例 `schema_migrations` 识别 Multica 版本，启动时显式拒绝不受支持版本；被拒绝的实例不会请求 Multica API。
-- 轮询与异常检测：默认每 60 秒拉取所有实例快照，按 `poller` 包实现检测运行时离线、Autopilot 运行失败、超 24h 未更新任务，并持久化异常日志与去重。
-- 总览 API 与 React 管理界面：总览 KPI、实例、任务、Autopilot、运行时与异常区。
-- 容器部署：多阶段构建产出前端静态资源 + Go 单二进制，支持只读根文件系统与 data 卷持久化。
+当前后端提供健康检查、实例注册表、60 秒轮询缓存（含异常检测）以及只读的仪表盘查询 API（总览 / 实例 / 任务 / autopilot 运行 / 运行时等）。对受管 Multica 实例只发起读取操作，不提供任何写回接口；Hub 自身目前不包含认证，请勿直接暴露到公网。
 
 ## 目录结构
 
@@ -17,27 +11,27 @@
 ├── backend/                 Go module
 │   ├── cmd/server/          服务入口
 │   └── internal/
-│       ├── api/             总览、任务、运行时、Autopilot、异常 API
+│       ├── api/             只读仪表盘查询 API 与聚合
 │       ├── config/          环境变量配置
-│       ├── crypto/          凭据加密与主密钥加载
-│       ├── database/        SQLite 打开与 schema 迁移
-│       ├── fetcher/         实例注册表 + 版本门控 -> poller 快照
-│       ├── httpapi/         健康检查、静态资源托管与 SPA 回退
-│       ├── httpx/           JSON 编解码、错误封装、CORS/日志/恢复中间件
-│       ├── instance/        实例注册表、CRUD API、凭据加密存储
-│       ├── multica/         Multica 只读 API 客户端
-│       ├── poller/          BLUE-303 轮询缓存、异常检测与 SQLite 持久化
-│       └── version/         schema_migrations 指纹识别与版本门控
+│       ├── crypto/          AES-256-GCM 凭据加密
+│       ├── database/        Hub SQLite 打开与迁移
+│       ├── httpapi/         API、静态资源托管与测试
+│       ├── httpx/           中间件与 JSON 错误响应
+│       ├── hub/             版本门控与快照抓取适配
+│       ├── instance/        实例注册表 CRUD
+│       ├── multica/         只读 Multica 上游客户端
+│       └── poller/          实例轮询、异常检测与 SQLite 持久化
+│       └── version/         Multica schema 版本检测
 ├── web/                     React + Vite + TypeScript 前端
 │   ├── public/
 │   └── src/
-├── deploy/
-│   ├── atelier/             atelier 部署 Compose
-│   └── deploy-to-atelier.sh 干净同步源码、构建并启动
 ├── Dockerfile               多阶段构建：前端静态资源 + Go 单二进制
-├── compose.yaml             本地单服务部署编排
+├── compose.yaml             单服务部署编排
+├── deploy/
+│   ├── atelier/             atelier Compose（Tailscale 绑定）
+│   └── deploy-to-atelier.sh 干净同步源码、构建并启动
 ├── Makefile                 常用开发与构建命令
-└── .env.example             部署环境变量示例
+└── .env.example             Compose 环境变量示例
 ```
 
 ## 环境要求
@@ -45,25 +39,6 @@
 - Go 1.24+
 - Node.js 22.12+ 与 npm 10+
 - Docker 与 Docker Compose（可选，用于容器构建）
-
-## 配置
-
-| 环境变量 | 默认值 | 说明 |
-| --- | --- | --- |
-| `HUB_ADDR` | `0.0.0.0:8080` | 后端监听地址，必须满足 `host:port` 格式 |
-| `HUB_DATA_DIR` | `./data` | 数据目录，存 SQLite 与默认主密钥文件 |
-| `HUB_DB_PATH` | `<HUB_DATA_DIR>/multica-hub.db` | SQLite 文件路径 |
-| `HUB_ENCRYPTION_KEY` | 空 | 32 字节主密钥（hex/base64）；为空时读取或生成密钥文件 |
-| `HUB_ENCRYPTION_KEY_FILE` | `<HUB_DATA_DIR>/master.key` | 主密钥文件路径（首次启动自动生成，0600） |
-| `HUB_STATIC_DIR` | 空 | 前端构建产物目录；设置后必须存在且包含 `index.html` |
-| `HUB_POLL_INTERVAL` | `60s` | 轮询间隔，必须为正时长 |
-| `HUB_CORS_ORIGINS` | `*` | 允许的浏览器来源，逗号分隔 |
-| `VITE_API_PROXY_TARGET` | `http://127.0.0.1:8080` | Vite 开发服务器代理目标 |
-| `HUB_BIND_IP` | `0.0.0.0` | Compose 宿主机绑定地址（atelier 部署固定为 Tailscale IP） |
-| `HUB_PORT` | `3100` | Compose 宿主机端口 |
-| `HUB_TAG` | `local` | 本地 Compose 镜像标签 |
-| `VERSION` | `dev` | 构建时注入健康检查响应的版本号 |
-| `TZ` | `Asia/Shanghai` | 容器时区 |
 
 ## 本地开发
 
@@ -88,8 +63,6 @@ curl http://localhost:8080/api/health
 {"status":"ok","service":"multica-hub","version":"dev"}
 ```
 
-`/healthz` 返回 `{"status":"ok"}`，供容器健康检查与运维探针使用。
-
 ### 2. 启动前端
 
 新开一个终端：
@@ -100,15 +73,30 @@ npm ci
 npm run dev
 ```
 
-Vite 监听 `0.0.0.0:5173`，访问 <http://localhost:5173>。默认代理目标为 `http://127.0.0.1:8080`，可用 `VITE_API_PROXY_TARGET` 覆盖。
+Vite 监听 `0.0.0.0:5173`，访问 <http://localhost:5173>，可查看总览、实例、任务、Autopilot 与运行时页面。
+
+默认代理目标为 `http://127.0.0.1:8080`。后端不在默认地址时，可以通过 `VITE_API_PROXY_TARGET` 覆盖：
+
+```bash
+VITE_API_PROXY_TARGET=http://127.0.0.1:9090 npm run dev
+```
 
 ### 3. 本地模拟生产形态
+
+Go 服务可以在单个进程内同时提供 API 和前端静态文件：
 
 ```bash
 make preview
 ```
 
 该命令会先构建 `web/dist`，再编译 `bin/multica-hub`，最后以 `HUB_STATIC_DIR=web/dist` 启动服务。访问 <http://localhost:8080>。
+
+也可以分步执行：
+
+```bash
+make build
+HUB_STATIC_DIR=web/dist ./bin/multica-hub
+```
 
 ## Docker Compose
 
@@ -119,53 +107,63 @@ docker compose logs -f hub
 docker compose down
 ```
 
-默认把容器 `3100` 映射到宿主机 `0.0.0.0:3100`，数据持久化到 `./data`。修改宿主机端口：
+默认把容器 `3100` 映射到宿主机 `0.0.0.0:3100`。修改宿主机端口：
 
 ```bash
 HUB_PORT=18080 docker compose up --build -d
 ```
 
+Compose 使用命名卷 `hub-data` 挂载到容器 `/app/data`，保存 Hub 自身的 SQLite 数据库与自动生成的 master key。请把该卷与 master key 一并备份；丢失 master key 后已保存的 PAT 与数据库密码将无法解密。
+
 镜像构建分为三个阶段：
 
 1. `node:22-alpine` 安装依赖并构建前端静态资源。
 2. `golang:1.24-alpine` 下载模块依赖并编译静态链接的 Go 单二进制，通过 `VERSION` 注入版本号。
-3. `alpine:3.20` 仅保留二进制、前端 `dist` 与 CA 证书，使用非 root 用户 `10001` 运行。
+3. `alpine:3.20` 仅保留二进制、前端 `dist`、CA 证书与 `/app/data` 目录，使用非 root 用户 `10001` 运行。
 
-## 部署到 atelier
+Compose 以只读根文件系统（`/app/data` 卷可写）、`no-new-privileges` 和内置 `/healthz` 健康检查运行容器。
 
-`deploy/deploy-to-atelier.sh` 会从当前仓库检出清空 `/data/docker/multica-hub/src` 并同步源码，随后安装 `deploy/atelier/docker-compose.yml` 并重新构建启动。部署前需保证 atelier 上已有 `/data/docker/multica-hub/.env` 与 `/data/docker/multica-hub/data`，且 demo Multica 所在 Docker 网络 `multica_default` 存在。
+## 配置
 
-```bash
-deploy/deploy-to-atelier.sh atelier
-```
+| 环境变量 | 默认值 | 说明 |
+| --- | --- | --- |
+| `HUB_ADDR` | `0.0.0.0:8080` | 后端监听地址，必须满足 `host:port` 格式 |
+| `HUB_DATA_DIR` | `./data` | 数据目录，容器内默认 `/app/data` |
+| `HUB_DB_PATH` | `<HUB_DATA_DIR>/multica-hub.db` | Hub 自身 SQLite 数据库路径 |
+| `HUB_ENCRYPTION_KEY` | 空 | 32 字节 master key（hex 或 base64），优先于 key 文件；生产建议由密钥管理注入 |
+| `HUB_ENCRYPTION_KEY_FILE` | `<HUB_DATA_DIR>/master.key` | master key 文件路径；为空时首次启动自动生成 `0600` 文件 |
+| `HUB_CORS_ORIGINS` | `*` | 允许的跨域来源，逗号分隔或 `*` |
+| `HUB_STATIC_DIR` | 空 | 前端构建产物目录；为空时仅提供 API |
+| `HUB_POLL_INTERVAL` | `60s` | 仪表盘快照轮询间隔（正 Go duration） |
+| `HUB_REQUEST_TIMEOUT` | `15s` | 上游 Multica API / 数据库请求超时（正 Go duration） |
+| `VITE_API_PROXY_TARGET` | `http://127.0.0.1:8080` | Vite 开发服务器代理目标 |
+| `HUB_BIND_IP` | `0.0.0.0` | Compose 映射到宿主机的绑定地址 |
+| `HUB_PORT` | `3100` | Compose 映射到宿主机的端口 |
+| `HUB_TAG` | `local` | Compose 本地镜像标签 |
+| `VERSION` | `dev` | 构建时注入健康检查响应的版本号 |
+| `TZ` | `Asia/Shanghai` | 容器时区 |
 
-脚本只清理 `src/`，不会触碰 `data/` 与 `.env`。atelier Compose 仅绑定 Tailscale IP `100.79.24.69:3100`，不对公网监听。
+设置 `HUB_STATIC_DIR` 时目录必须存在且包含 `index.html`，否则服务启动失败。
+
+`HUB_POLL_INTERVAL` 与 `HUB_REQUEST_TIMEOUT` 必须是正的 Go duration，否则服务启动失败。
 
 ## API
 
-### 健康检查
+### `GET /healthz`
 
-- `GET /healthz`：返回 `{"status":"ok"}`。
-- `GET /api/health`：返回 `status`、`service`、`version`，支持 `GET`/`HEAD`，禁止缓存。
+返回 `{"status":"ok"}`，供容器健康检查与运维探针使用。
 
-### 实例管理
+### `GET /api/health`
 
-- `GET /api/instances`、`GET /api/instances/{id}`
-- `POST /api/instances`：注册实例，写入前执行版本门控；
-- `PUT /api/instances/{id}`、`PATCH /api/instances/{id}`：更新实例；修改数据库连接时重新执行版本门控；
-- `DELETE /api/instances/{id}`
+返回服务状态，支持 `GET` 与 `HEAD`，响应禁止缓存。
 
-实例创建、更新、删除后都会触发一次即时轮询刷新；`GET` 不会触发。
-
-### 仪表盘（只读缓存）
-
-- `GET /api/overview`
-- `GET /api/issues`
-- `GET /api/autopilots`
-- `GET /api/runtimes`
-- `GET /api/anomalies`
-- `GET /api/anomalies/recorded?since=<RFC3339>`
-- `POST /api/refresh`：异步触发一次立即刷新，返回 `202`
+```json
+{
+  "status": "ok",
+  "service": "multica-hub",
+  "version": "dev"
+}
+```
 
 未知的 `/api/*` 路径返回 JSON 404，不会落入前端 SPA 回退：
 
@@ -177,6 +175,49 @@ deploy/deploy-to-atelier.sh atelier
   }
 }
 ```
+
+### 实例注册表
+
+Hub 自身管理多个自建 Multica 实例，写操作只作用于 Hub 的实例注册表，不会修改受管 Multica 实例：
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| `GET` | `/api/instances` | 实例列表（含实时状态、KPI 计数、版本门控结果） |
+| `GET` | `/api/instances/{id}` | 单个实例详情 |
+| `POST` | `/api/instances` | 注册实例，返回脱敏视图 |
+| `PUT` / `PATCH` | `/api/instances/{id}` | 局部更新；省略/空密钥字段保留原密钥 |
+| `DELETE` | `/api/instances/{id}` | 移除实例 |
+
+`owner_pat` 与 `db_password` 只写不读，任何响应都只返回 `has_owner_pat` / `has_db_password`，不返回明文。
+
+实例创建、更新、删除后都会触发一次即时轮询刷新；`GET` 请求不会触发刷新。
+
+Hub 启动时会先执行版本门控预检（`version.CheckAll`），明确记录并拒绝不支持的 Multica 版本；被拒绝实例不会请求其 Multica API，也不会进入聚合数据。
+
+### 只读仪表盘查询 API
+
+所有仪表盘数据来自轮询缓存（默认每 60 秒刷新），对上游 Multica 只发起 GET 读取；任务、autopilot、运行时、agent 均无写接口。
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| `GET` | `/api/overview` | KPI、任务状态分布、异常分布、最近任务、按实例汇总 |
+| `GET` | `/api/instances` | 实例列表，附加 `status` / `counts` / 版本门控与同步时间 |
+| `GET` | `/api/instances/{id}` | 单个实例摘要 |
+| `GET` | `/api/tasks` | 跨实例任务列表，支持筛选、facets 与分页 |
+| `GET` | `/api/issues` | `/api/tasks` 的别名 |
+| `GET` | `/api/autopilots` | autopilot 定义与最近运行摘要 |
+| `GET` | `/api/autopilot-runs` | 跨实例 autopilot 运行记录 |
+| `GET` | `/api/autopilots/{id}/runs` | 单个 autopilot 的运行记录 |
+| `GET` | `/api/runtimes` | agent 运行时列表（在线状态、绑定 agent） |
+| `GET` | `/api/agents` | 活跃 agent 列表 |
+| `GET` | `/api/anomalies` | 活跃异常列表 |
+| `POST` | `/api/refresh` | 异步触发一次立即刷新，返回 `202` |
+
+实例状态取值：`ok`（轮询成功）、`error`（数据库/API 检查失败）、`unsupported`（schema 版本不在支持范围，不参与聚合且不返回缓存数据/异常）、`pending`（尚未完成首次轮询）。
+
+通用查询参数：`limit`（默认任务/运行 50、其余 200，上限 500）、`offset`、`instance_id(s)`、`workspace_id(s)`、`q`，以及按资源的 `status(es)`、`priority(ies)`、`assignee_type(s)`、`autopilot_id(s)`、`provider(s)`、`type(s)`、`severity(ies)`、`subject_type(s)`。无效 `limit` / `offset` 返回 `400 invalid_query` 与 `error.fields`。
+
+列表响应统一包含 `refreshed_at`、`total`、`limit`、`offset` 与资源数组（空数组为 `[]`），任务列表额外返回 `facets`（`by_instance` / `by_status` / `by_priority`）。
 
 ## 常用命令
 
@@ -193,15 +234,27 @@ make compose-down     # 停止并移除 Compose 服务
 ## 测试与检查
 
 ```bash
-cd backend && gofmt -l . && go vet ./... && go test -race ./...
+cd backend && go test -race ./...
 cd web && npm run typecheck && npm run build
 ```
 
-后端测试覆盖 `config`、`crypto`、`database`、`httpx`、`instance`、`multica`、`version`、`fetcher`、`api`、`httpapi` 与 `poller`，包括轮询缓存、异常检测、去重持久化、并发与超时控制、版本门控、实例 CRUD 与加密存储。
+后端测试覆盖实例注册表与凭据加密、版本门控、轮询与异常检测、只读查询 API 聚合/筛选/分页/脱敏，以及配置加载、健康检查、JSON 404、静态文件缓存策略、SPA 回退、路径穿越防护与错误方法拒绝。
 
-## 安全与部署注意事项
+## 部署到 atelier
 
-- `.env`、`master.key` 与实例凭据绝不应提交到仓库或输出到日志/接口响应。
+`deploy/deploy-to-atelier.sh` 会从当前仓库清空 `/data/docker/multica-hub/src` 并同步源码，安装 `deploy/atelier/docker-compose.yml`，再重新构建启动。部署前需保证 atelier 上已有 `/data/docker/multica-hub/.env` 与 `/data/docker/multica-hub/data`，且 demo Multica 所在 Docker 网络 `multica_default` 存在。
+
+```bash
+deploy/deploy-to-atelier.sh atelier
+```
+
+脚本只清理 `src/`，不会触碰 `data/` 与 `.env`。atelier Compose 仅绑定 Tailscale IP `100.79.24.69:3100`，不对公网监听。
+
+## 部署注意事项
+
+- Hub 需要持久化卷保存 SQLite 数据库与 master key（Compose 默认 `/app/data` + `hub-data` 卷）；`HUB_ENCRYPTION_KEY` 未显式配置时会自动生成 `master.key`，请与数据库一同备份。
+- 对受管 Multica 实例只做只读 GET 查询与 schema 版本检测，不写回任何业务数据；版本不支持的实例不会进入聚合结果。
+- 若显式配置 `HUB_ENCRYPTION_KEY`，部署时保持稳定；更换密钥会导致已存凭据无法解密。
 - 前端为 SPA，后端对非 `/api/*` 的 GET/HEAD 请求回退到 `index.html`；缺失的静态资源直接返回 404。
-- 健康检查使用 `/healthz` 或 `/api/health`；Compose 默认每 15 秒检查一次。
-- 当前没有登录鉴权，部署时必须通过 Tailscale / 反向代理限制访问，不要直接暴露公网。
+- 健康检查使用 `/healthz` 或 `/api/health`，Compose 默认每 15 秒检查一次。
+- 当前没有鉴权，部署到共享网络前应先完成认证与访问控制。

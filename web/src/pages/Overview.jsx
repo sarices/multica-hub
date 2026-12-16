@@ -19,7 +19,7 @@ export default function Overview({ overview, loading }) {
   const kpi = overview.kpi || {};
   const instances = overview.instances || [];
   const anomalies = overview.anomalies || [];
-  const issues = overview.issues || [];
+  const issues = overview.recent_issues || overview.issues || [];
 
   return (
     <div className="stack">
@@ -54,22 +54,22 @@ export default function Overview({ overview, loading }) {
               </thead>
               <tbody>
                 {instances.map((inst) => (
-                  <tr key={inst.instance_id}>
+                  <tr key={inst.id || inst.instance_id}>
                     <td>
                       <div className="strong">{inst.name}</div>
                       <div className="muted small">{inst.api_url}</div>
                     </td>
                     <td>{inst.version || "—"}</td>
                     <td>
-                      <span className={`pill ${inst.status === "ok" ? "ok" : inst.status === "degraded" ? "warn" : "bad"}`}>
-                        {inst.status === "ok" ? "正常" : inst.status === "degraded" ? "降级" : "异常"}
+                      <span className={`pill ${inst.status === "ok" ? "ok" : inst.status === "unsupported" ? "bad" : inst.status === "pending" || inst.status === "degraded" ? "warn" : "bad"}`}>
+                        {inst.status === "ok" ? "正常" : inst.status === "unsupported" ? "不支持" : inst.status === "pending" ? "待刷新" : inst.status === "degraded" ? "降级" : "异常"}
                       </span>
-                      {inst.error && <div className="muted small">{inst.error}</div>}
+                      {(inst.error || inst.version_error) && <div className="muted small">{inst.error || inst.version_error}</div>}
                     </td>
-                    <td>{inst.workspaces}</td>
-                    <td>{inst.issues}</td>
+                    <td>{inst.counts?.workspaces ?? inst.workspaces ?? 0}</td>
+                    <td>{inst.counts?.issues ?? inst.issues ?? 0}</td>
                     <td>
-                      {inst.online_runtimes}/{inst.runtimes}
+                      {inst.counts?.runtimes_online ?? inst.online_runtimes ?? 0}/{inst.counts?.runtimes ?? inst.runtimes ?? 0}
                     </td>
                   </tr>
                 ))}
@@ -88,10 +88,10 @@ export default function Overview({ overview, loading }) {
           ) : (
             <ul className="anomaly-list">
               {anomalies.map((item) => (
-                <li key={item.id}>
-                  <span className={`dot ${item.severity === "critical" ? "bad" : "warn"}`} />
+                <li key={item.id || item.fingerprint}>
+                  <span className={`dot ${item.severity === "critical" || item.severity === "error" ? "bad" : "warn"}`} />
                   <div>
-                    <div className="strong">{item.message}</div>
+                    <div className="strong">{anomalyMessage(item)}</div>
                     <div className="muted small">
                       {item.instance_name} · {formatTime(item.detected_at)}
                     </div>
@@ -129,7 +129,7 @@ export default function Overview({ overview, loading }) {
                   <td>{issue.title}</td>
                   <td>{issue.instance_name}</td>
                   <td>
-                    <StatusPill status={issue.status_category} stale={issue.stale} />
+                    <StatusPill status={issue.status_category || issue.status} stale={issue.stale} />
                   </td>
                   <td>{issue.priority || "—"}</td>
                   <td className="muted">{formatTime(issue.updated_at)}</td>
@@ -152,4 +152,10 @@ export function StatusPill({ status, stale }) {
       {stale ? " · 超 24h" : ""}
     </span>
   );
+}
+
+function anomalyMessage(item) {
+  if (item.message) return item.message;
+  if (item.detail) return `${item.title || "异常"}：${item.detail}`;
+  return item.title || "未知异常";
 }

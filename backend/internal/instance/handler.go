@@ -1,7 +1,6 @@
 package instance
 
 import (
-	"context"
 	"errors"
 	"log"
 	"net/http"
@@ -11,11 +10,9 @@ import (
 
 // Handler exposes the instance registry REST API.
 type Handler struct {
-	service         *Service
-	logger          *log.Logger
-	onChange        func()
-	createValidator func(ctx context.Context, input CreateInput) (string, error)
-	updateValidator func(ctx context.Context, instanceID string, input UpdateInput) (string, error)
+	service  *Service
+	logger   *log.Logger
+	onChange func()
 }
 
 // NewHandler creates an instance Handler. A nil logger falls back to log.Default.
@@ -32,18 +29,6 @@ func (h *Handler) SetOnChange(fn func()) {
 	h.onChange = fn
 }
 
-// SetCreateValidator registers a version-gate callback run before a new
-// instance is stored. It returns the detected version or a *VersionError.
-func (h *Handler) SetCreateValidator(fn func(ctx context.Context, input CreateInput) (string, error)) {
-	h.createValidator = fn
-}
-
-// SetUpdateValidator registers a version-gate callback run before an instance
-// update is stored. It returns the detected version or a *VersionError.
-func (h *Handler) SetUpdateValidator(fn func(ctx context.Context, instanceID string, input UpdateInput) (string, error)) {
-	h.updateValidator = fn
-}
-
 func (h *Handler) notifyChange() {
 	if h.onChange != nil {
 		go h.onChange()
@@ -53,8 +38,15 @@ func (h *Handler) notifyChange() {
 // Register wires the instance routes onto mux.
 func (h *Handler) Register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/instances", h.list)
-	mux.HandleFunc("POST /api/instances", h.create)
 	mux.HandleFunc("GET /api/instances/{id}", h.get)
+	h.RegisterMutations(mux)
+}
+
+// RegisterMutations wires the instance write routes onto mux. Deployments
+// that serve the enhanced read-only instance query endpoints from the API
+// package use this to avoid registering duplicate GET routes.
+func (h *Handler) RegisterMutations(mux *http.ServeMux) {
+	mux.HandleFunc("POST /api/instances", h.create)
 	mux.HandleFunc("PUT /api/instances/{id}", h.update)
 	mux.HandleFunc("PATCH /api/instances/{id}", h.update)
 	mux.HandleFunc("DELETE /api/instances/{id}", h.delete)
@@ -79,16 +71,6 @@ func (h *Handler) create(w http.ResponseWriter, r *http.Request) {
 	if status, code, message := httpx.DecodeJSON(w, r, &input); status != 0 {
 		httpx.WriteError(w, status, code, message, nil)
 		return
-	}
-	if h.createValidator != nil {
-		detected, err := h.createValidator(r.Context(), input)
-		if err != nil {
-			h.writeError(w, err)
-			return
-		}
-		if detected != "" {
-			input.Version = detected
-		}
 	}
 	view, err := h.service.Create(r.Context(), input)
 	if err != nil {
@@ -115,16 +97,6 @@ func (h *Handler) update(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, status, code, message, nil)
 		return
 	}
-	if h.updateValidator != nil {
-		detected, err := h.updateValidator(r.Context(), r.PathValue("id"), input)
-		if err != nil {
-			h.writeError(w, err)
-			return
-		}
-		if detected != "" && input.Version == nil {
-			input.Version = &detected
-		}
-	}
 	view, err := h.service.Update(r.Context(), r.PathValue("id"), input)
 	if err != nil {
 		h.writeError(w, err)
@@ -145,12 +117,9 @@ func (h *Handler) delete(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) writeError(w http.ResponseWriter, err error) {
 	var validationErr *ValidationError
-	var versionErr *VersionError
 	switch {
 	case errors.As(err, &validationErr):
 		httpx.WriteError(w, http.StatusUnprocessableEntity, "validation_failed", "request validation failed", validationErr.Fields)
-	case errors.As(err, &versionErr):
-		httpx.WriteError(w, http.StatusUnprocessableEntity, versionErr.Code, versionErr.Message, nil)
 	case errors.Is(err, ErrNotFound):
 		httpx.WriteError(w, http.StatusNotFound, "instance_not_found", "instance not found", nil)
 	case errors.Is(err, ErrNameConflict):

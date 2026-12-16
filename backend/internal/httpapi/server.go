@@ -8,11 +8,15 @@ import (
 type Options struct {
 	Version   string
 	StaticDir string
+	// Register optionally mounts additional API routes on the server mux.
+	// Specific route patterns take precedence over the /api 404 fallback.
+	Register func(mux *http.ServeMux)
 }
 
 type Server struct {
-	version string
-	static  http.Handler
+	version  string
+	static   http.Handler
+	register func(mux *http.ServeMux)
 }
 
 type healthResponse struct {
@@ -42,8 +46,9 @@ func New(options Options) (*Server, error) {
 	}
 
 	return &Server{
-		version: version,
-		static:  static,
+		version:  version,
+		static:   static,
+		register: options.Register,
 	}, nil
 }
 
@@ -57,6 +62,9 @@ func (s *Server) Handler() http.Handler {
 		mux.Handle("/", s.static)
 	} else {
 		mux.HandleFunc("/", s.handleMissingFrontend)
+	}
+	if s.register != nil {
+		s.register(mux)
 	}
 
 	return mux

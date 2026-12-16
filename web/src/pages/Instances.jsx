@@ -18,7 +18,7 @@ export default function Instances({ instances, overview, onChanged }) {
   const [showForm, setShowForm] = useState(false);
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState("");
-  const statusById = new Map((overview?.instances || []).map((s) => [s.instance_id, s]));
+  const statusById = new Map((overview?.instances || []).map((s) => [s.id || s.instance_id, s]));
 
   const update = (key, value) => setForm((prev) => ({ ...prev, [key]: value }));
 
@@ -136,8 +136,8 @@ export default function Instances({ instances, overview, onChanged }) {
                     </td>
                     <td>{live?.version || inst.version || "—"}</td>
                     <td>
-                      <span className={`pill ${live?.status === "ok" ? "ok" : live ? "warn" : ""}`}>
-                        {live?.status === "ok" ? "正常" : live?.status === "degraded" ? "降级" : live?.status === "error" ? "异常" : "未知"}
+                      <span className={`pill ${live?.status === "ok" ? "ok" : live?.status === "error" || live?.status === "unsupported" ? "bad" : live ? "warn" : ""}`}>
+                        {live?.status === "ok" ? "正常" : live?.status === "degraded" ? "降级" : live?.status === "error" ? "异常" : live?.status === "unsupported" ? "不支持" : live?.status === "pending" ? "待刷新" : "未知"}
                       </span>
                     </td>
                     <td className="muted">

@@ -1,5 +1,6 @@
 bin/
 dist/
+data/
 node_modules/
 data/
 coverage/

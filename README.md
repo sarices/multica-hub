@@ -70,7 +70,7 @@ npm ci
 npm run dev
 ```
 
-Vite 监听 `0.0.0.0:5173`，访问 <http://localhost:5173>。页面会请求 `/api/health` 并展示后端连接状态。
+Vite 监听 `0.0.0.0:5173`，访问 <http://localhost:5173>。总览页（`/`）请求 `/api/overview` 展示 KPI、任务状态分布、异常提醒与最近任务动态；左侧导航提供「总览 / 实例 / 任务 / Autopilot / 运行时」五个路由，页面每 60 秒自动刷新一次（以接口返回的 `refresh_interval_seconds` 为准）。其余四个页面当前为阶段 2 占位。
 
 默认代理目标为 `http://127.0.0.1:8080`。后端不在默认地址时，可以通过 `VITE_API_PROXY_TARGET` 覆盖：
 

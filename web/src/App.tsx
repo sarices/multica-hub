@@ -4,6 +4,7 @@ import { RouterProvider, useRouter } from './lib/router'
 import { OverviewPage } from './pages/OverviewPage'
 import { PlaceholderPage } from './pages/PlaceholderPage'
 import { TasksPage } from './pages/TasksPage'
+import { RuntimesPage } from './pages/RuntimesPage'
 
 const knownPaths = new Set(['/', '/instances', '/tasks', '/autopilot', '/runtimes'])
 
@@ -38,13 +39,7 @@ function AppRoutes() {
         />
       )
     case '/runtimes':
-      return (
-        <PlaceholderPage
-          title="运行时"
-          subtitle="查看智能体运行时状态。"
-          description="统计卡与运行时列表由五页前端-5 任务在此路由下实现。"
-        />
-      )
+      return <RuntimesPage />
     default:
       return null
   }

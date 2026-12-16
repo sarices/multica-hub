@@ -3,6 +3,7 @@ import { AppShell } from './layout/AppShell'
 import { RouterProvider, useRouter } from './lib/router'
 import { OverviewPage } from './pages/OverviewPage'
 import { PlaceholderPage } from './pages/PlaceholderPage'
+import { AutopilotPage } from './pages/AutopilotPage'
 
 const knownPaths = new Set(['/', '/instances', '/tasks', '/autopilot', '/runtimes'])
 
@@ -35,13 +36,7 @@ function AppRoutes() {
         />
       )
     case '/autopilot':
-      return (
-        <PlaceholderPage
-          title="Autopilot"
-          subtitle="查看 Autopilot 运行记录。"
-          description="运行记录列表、状态筛选与分页由五页前端-4 任务在此路由下实现。"
-        />
-      )
+      return <AutopilotPage />
     case '/runtimes':
       return (
         <PlaceholderPage

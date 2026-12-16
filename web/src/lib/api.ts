@@ -1,0 +1,186 @@
+export interface InstanceCounts {
+  workspaces: number
+  members: number
+  agents: number
+  issues: number
+  issues_in_progress: number
+  issues_blocked: number
+  autopilots: number
+  autopilots_active: number
+  autopilots_paused: number
+  autopilot_runs: number
+  autopilot_runs_failed: number
+  runtimes: number
+  runtimes_online: number
+  runtimes_offline: number
+}
+
+export interface InstanceSummary {
+  id: string
+  name: string
+  api_url: string
+  db_host: string
+  db_port: number
+  db_name: string
+  db_user: string
+  db_sslmode: string
+  version: string
+  has_owner_pat: boolean
+  has_db_password: boolean
+  created_at: string
+  updated_at: string
+  status: 'ok' | 'error' | 'unsupported' | 'pending' | string
+  healthy: boolean
+  error?: string
+  version_supported: boolean
+  version_error?: string
+  fetched_at?: string
+  attempted_at?: string
+  counts: InstanceCounts
+  active_anomalies: number
+}
+
+export interface Issue {
+  id: string
+  instance_id: string
+  instance_name: string
+  workspace_id: string
+  workspace_name?: string
+  identifier?: string
+  title: string
+  description?: string
+  status: string
+  status_category?: string
+  status_name?: string
+  priority?: string
+  assignee_type?: string
+  assignee_id?: string
+  assignee_name?: string
+  project_id?: string
+  parent_issue_id?: string
+  created_at?: string
+  updated_at?: string
+  last_activity_at?: string
+  stale: boolean
+}
+
+export interface Anomaly {
+  id: string
+  fingerprint: string
+  instance_id: string
+  instance_name: string
+  type: 'autopilot_run_failed' | 'runtime_offline' | 'task_stale' | string
+  severity: 'error' | 'warning' | string
+  subject_type: string
+  subject_id: string
+  workspace_id?: string
+  title: string
+  detail?: string
+  metadata?: Record<string, unknown>
+  detected_at: string
+  recorded_at: string
+}
+
+export interface KPI {
+  instances: number
+  online_instances: number
+  error_instances: number
+  unsupported_instances: number
+  pending_instances: number
+  workspaces: number
+  members: number
+  agents: number
+  issues: number
+  todo_issues: number
+  in_progress_issues: number
+  blocked_issues: number
+  in_review_issues: number
+  done_issues: number
+  cancelled_issues: number
+  autopilots: number
+  autopilot_runs: number
+  failed_autopilot_runs: number
+  runtimes: number
+  online_runtimes: number
+  offline_runtimes: number
+  anomalies: number
+  error_anomalies: number
+  warning_anomalies: number
+}
+
+export interface Overview {
+  generated_at: string
+  refreshed_at: string
+  refresh_interval_seconds: number
+  kpi: KPI
+  instances: InstanceSummary[]
+  anomalies: Anomaly[]
+  anomalies_by_type: Record<string, number>
+  issues_by_status: Record<string, number>
+  recent_issues: Issue[]
+}
+
+export class ApiError extends Error {
+  status: number
+  code: string
+
+  constructor(message: string, status = 0, code = 'request_failed') {
+    super(message)
+    this.name = 'ApiError'
+    this.status = status
+    this.code = code
+  }
+}
+
+interface ErrorEnvelope {
+  error?: {
+    code?: string
+    message?: string
+  }
+}
+
+export async function requestJson<T>(path: string, init: RequestInit = {}): Promise<T> {
+  let response: Response
+  try {
+    response = await fetch(path, {
+      credentials: 'same-origin',
+      ...init,
+      headers: {
+        Accept: 'application/json',
+        ...(init.headers ?? {}),
+      },
+    })
+  } catch (error) {
+    if (init.signal?.aborted) {
+      throw error
+    }
+    throw new ApiError('无法连接后端服务，请检查网络或服务状态', 0, 'network_error')
+  }
+
+  if (!response.ok) {
+    let message = `接口返回 HTTP ${response.status}`
+    let code = 'http_error'
+    try {
+      const payload = (await response.json()) as ErrorEnvelope
+      if (payload.error?.message) {
+        message = payload.error.message
+      }
+      if (payload.error?.code) {
+        code = payload.error.code
+      }
+    } catch {
+      // Keep the HTTP status fallback when the error body is not JSON.
+    }
+    throw new ApiError(message, response.status, code)
+  }
+
+  try {
+    return (await response.json()) as T
+  } catch {
+    throw new ApiError('接口返回的数据无法解析', response.status, 'invalid_response')
+  }
+}
+
+export function fetchOverview(signal?: AbortSignal): Promise<Overview> {
+  return requestJson<Overview>('/api/overview', { signal })
+}

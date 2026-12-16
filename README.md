@@ -2,7 +2,7 @@
 
 面向自建 Multica 实例的独立多实例管理后台。仓库采用 `backend/` + `web/` 的 monorepo 结构：后端使用 Go，前端使用 React + Vite。
 
-当前后端提供健康检查、实例注册表、60 秒轮询缓存（含异常检测）以及只读的仪表盘查询 API（总览 / 实例 / 任务 / autopilot 运行 / 运行时等）。对受管 Multica 实例只发起读取操作，不提供任何写回接口；Hub 自身目前不包含认证，请勿直接暴露到公网。
+当前后端提供健康检查、实例注册表、60 秒轮询缓存（含异常检测）、只读的仪表盘查询 API（总览 / 实例 / 任务 / autopilot 运行 / 运行时等）以及 token 登录认证（可用 `HUB_DEMO_MODE=true` 切回免登录的 demo 模式）。对受管 Multica 实例只发起读取操作，不提供任何写回接口；非 demo 模式请使用强 token 并优先通过 HTTPS 访问。
 
 ## 目录结构
 
@@ -12,6 +12,7 @@
 │   ├── cmd/server/          服务入口
 │   └── internal/
 │       ├── api/             只读仪表盘查询 API 与聚合
+│       ├── auth/            Token 登录、会话与鉴权中间件
 │       ├── config/          环境变量配置
 │       ├── crypto/          AES-256-GCM 凭据加密
 │       ├── database/        Hub SQLite 打开与迁移
@@ -190,6 +191,8 @@ gh workflow run deploy-atelier.yml -R sarices/multica-hub --ref main
 | `HUB_ENCRYPTION_KEY_FILE` | `<HUB_DATA_DIR>/master.key` | master key 文件路径；为空时首次启动自动生成 `0600` 文件 |
 | `HUB_CORS_ORIGINS` | `*` | 允许的跨域来源，逗号分隔或 `*` |
 | `HUB_STATIC_DIR` | 空 | 前端构建产物目录；为空时仅提供 API |
+| `HUB_DEMO_MODE` | `false` | `true` 时跳过登录（demo 模式）；`false` 时除 `/api/health` 与 `/api/auth/login` 外的 `/api/*` 都需要登录 |
+| `HUB_AUTH_TOKEN` | 空 | 登录 token；为空时首次启动自动生成 32 字节随机 token，保存到 `<HUB_DATA_DIR>/auth-token`（0600）并在日志中打印一次 |
 | `HUB_POLL_INTERVAL` | `60s` | 仪表盘快照轮询间隔（正 Go duration） |
 | `HUB_REQUEST_TIMEOUT` | `15s` | 上游 Multica API / 数据库请求超时（正 Go duration） |
 | `VITE_API_PROXY_TARGET` | `http://127.0.0.1:8080` | Vite 开发服务器代理目标 |
@@ -225,6 +228,27 @@ gh workflow run deploy-atelier.yml -R sarices/multica-hub --ref main
     "message": "API endpoint not found"
   }
 }
+```
+
+### 认证（非 demo 模式）
+
+非 demo 模式下，除 `/api/health` 与 `POST /api/auth/login` 外的所有 `/api/*` 请求都需要有效的会话 cookie，否则返回 `401 unauthorized`。前端静态资源仍可加载，由前端路由展示登录页。
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| `POST` | `/api/auth/login` | 请求体 `{"token":"..."}`；校验通过后签发 `hub_session` cookie（HttpOnly、SameSite=Lax、30 天有效），否则 `401 invalid_token` |
+| `POST` | `/api/auth/logout` | 删除服务端会话并清除 cookie |
+| `GET` | `/api/auth/status` | 返回 `{"authenticated":true,"demo_mode":false}`；未登录返回 `401`；demo 模式下直接返回 `{"authenticated":true,"demo_mode":true}` |
+
+- Token 校验使用常量时间比较；未配置 `HUB_AUTH_TOKEN` 时会在首次启动生成并持久化到 `<HUB_DATA_DIR>/auth-token`（`0600`），重启后复用，且仅在生成当次启动日志中打印一次。
+- 会话保存在服务端内存中（30 天过期），服务重启后需要重新登录。
+- `Secure` cookie 属性仅在 HTTPS 请求（`X-Forwarded-Proto: https` 或直接 TLS）时添加，Tailscale 明文 HTTP 访问仍可登录。
+- 示例：
+
+```bash
+curl -sS -c cookiejar -X POST http://localhost:8080/api/auth/login \
+  -H 'Content-Type: application/json' -d '{"token":"<token>"}'
+curl -sS -b cookiejar http://localhost:8080/api/overview
 ```
 
 ### 实例注册表
@@ -293,4 +317,4 @@ cd web && npm run typecheck && npm run build
 - 若显式配置 `HUB_ENCRYPTION_KEY`，部署时保持稳定；更换密钥会导致已存凭据无法解密。
 - 前端为 SPA，后端对非 `/api/*` 的 GET/HEAD 请求回退到 `index.html`；缺失的静态资源直接返回 404。
 - 健康检查使用 `/api/health`，Compose 默认每 15 秒检查一次。
-- 当前没有鉴权，部署到共享网络前应先完成认证与访问控制。
+- atelier 部署配置（`deploy/atelier/docker-compose.yml`）默认设置 `HUB_DEMO_MODE: "true"`，保持免登录访问；如需启用登录，可在 compose 中改为 `false` 并配置 `HUB_AUTH_TOKEN`（或依赖自动生成的 token 文件）。

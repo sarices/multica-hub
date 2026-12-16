@@ -39,6 +39,8 @@ anomaly detection, and the **read-only dashboard query API (M1-5)**.
 | `HUB_ENCRYPTION_KEY_FILE` | `<HUB_DATA_DIR>/master.key` | Master key file path |
 | `HUB_CORS_ORIGINS` | `*` | Comma-separated allowed origins (or `*`) |
 | `HUB_STATIC_DIR` | (empty) | Built frontend directory served with SPA fallback when set |
+| `HUB_DEMO_MODE` | `false` | Demo mode skips login for all routes |
+| `HUB_AUTH_TOKEN` | (empty) | Fixed login token; empty generates `<HUB_DATA_DIR>/auth-token` (0600) on first start |
 | `HUB_POLL_INTERVAL` | `60s` | Dashboard snapshot polling interval (positive Go duration) |
 | `HUB_REQUEST_TIMEOUT` | `15s` | Upstream Multica API/DB request timeout (positive Go duration) |
 
@@ -53,6 +55,28 @@ HUB_ENCRYPTION_KEY=$(openssl rand -hex 32) go run ./cmd/server
 ```
 
 Health check: `GET /api/health` → `{"status":"ok","service":"multica-hub","version":"dev"}`.
+
+## Authentication
+
+In non-demo mode (`HUB_DEMO_MODE=false`, the default), every `/api/*` endpoint
+except `/api/health` and `POST /api/auth/login` requires a valid session cookie
+and otherwise returns `401 {"error":{"code":"unauthorized",...}}`. Static files
+and SPA routes remain reachable so the frontend can render its login page.
+
+| Method | Path | Description |
+| --- | --- | --- |
+| `POST` | `/api/auth/login` | Body `{"token":"..."}`; sets `hub_session` (HttpOnly, SameSite=Lax, 30 days) or returns `401 invalid_token` |
+| `POST` | `/api/auth/logout` | Deletes the server-side session and expires the cookie |
+| `GET` | `/api/auth/status` | `200 {"authenticated":true,"demo_mode":false}` when logged in; `200 {"authenticated":true,"demo_mode":true}` in demo mode |
+
+- Token comparison is constant-time. When `HUB_AUTH_TOKEN` is unset, a random
+  32-byte token is generated on first start, persisted to
+  `<HUB_DATA_DIR>/auth-token` with mode `0600`, reused on restart, and logged
+  once on the startup that generated it.
+- Sessions are stored in memory with a 30-day expiry, so a restart logs users
+  out.
+- The cookie gets `Secure` only for HTTPS requests (`X-Forwarded-Proto: https`
+  or direct TLS), keeping plain HTTP Tailscale access working.
 
 ## Instance registry REST API
 

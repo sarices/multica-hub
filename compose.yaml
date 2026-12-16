@@ -19,6 +19,8 @@ services:
       HUB_REQUEST_TIMEOUT: ${HUB_REQUEST_TIMEOUT:-15s}
       HUB_ENCRYPTION_KEY: ${HUB_ENCRYPTION_KEY:-}
       HUB_CORS_ORIGINS: ${HUB_CORS_ORIGINS:-*}
+      HUB_DEMO_MODE: ${HUB_DEMO_MODE:-false}
+      HUB_AUTH_TOKEN: ${HUB_AUTH_TOKEN:-}
       TZ: ${TZ:-Asia/Shanghai}
     volumes:
       - hub-data:/data

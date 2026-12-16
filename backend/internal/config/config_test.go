@@ -52,7 +52,7 @@ func TestLoadBackendDefaults(t *testing.T) {
 	for _, key := range []string{
 		"HUB_ADDR", "HUB_STATIC_DIR", "HUB_DATA_DIR", "HUB_DB_PATH",
 		"HUB_ENCRYPTION_KEY", "HUB_ENCRYPTION_KEY_FILE", "HUB_CORS_ORIGINS",
-		"HUB_POLL_INTERVAL", "HUB_REQUEST_TIMEOUT",
+		"HUB_POLL_INTERVAL", "HUB_REQUEST_TIMEOUT", "HUB_DEMO_MODE", "HUB_AUTH_TOKEN",
 	} {
 		t.Setenv(key, "")
 	}
@@ -70,6 +70,12 @@ func TestLoadBackendDefaults(t *testing.T) {
 	if len(cfg.CORSOrigins) != 1 || cfg.CORSOrigins[0] != "*" {
 		t.Fatalf("CORSOrigins = %v, want [*]", cfg.CORSOrigins)
 	}
+	if cfg.DemoMode {
+		t.Fatalf("DemoMode = true, want false by default")
+	}
+	if cfg.AuthToken != "" {
+		t.Fatalf("AuthToken = %q, want empty by default", cfg.AuthToken)
+	}
 }
 
 func TestLoadBackendCustomSettings(t *testing.T) {
@@ -81,6 +87,8 @@ func TestLoadBackendCustomSettings(t *testing.T) {
 	t.Setenv("HUB_CORS_ORIGINS", "http://localhost:5173, https://hub.example.com")
 	t.Setenv("HUB_POLL_INTERVAL", "30s")
 	t.Setenv("HUB_REQUEST_TIMEOUT", "5s")
+	t.Setenv("HUB_DEMO_MODE", "true")
+	t.Setenv("HUB_AUTH_TOKEN", "  test-token  ")
 
 	cfg, err := Load()
 	if err != nil {
@@ -99,6 +107,12 @@ func TestLoadBackendCustomSettings(t *testing.T) {
 	if cfg.PollInterval != 30*time.Second || cfg.RequestTimeout != 5*time.Second {
 		t.Fatalf("timeouts = %v / %v", cfg.PollInterval, cfg.RequestTimeout)
 	}
+	if !cfg.DemoMode {
+		t.Fatalf("DemoMode = false, want true")
+	}
+	if cfg.AuthToken != "test-token" {
+		t.Fatalf("AuthToken = %q, want test-token", cfg.AuthToken)
+	}
 }
 
 func TestLoadRejectsInvalidDurations(t *testing.T) {
@@ -110,5 +124,12 @@ func TestLoadRejectsInvalidDurations(t *testing.T) {
 	t.Setenv("HUB_REQUEST_TIMEOUT", "not-a-duration")
 	if _, err := Load(); err == nil {
 		t.Fatal("Load() accepted invalid HUB_REQUEST_TIMEOUT")
+	}
+}
+
+func TestLoadRejectsInvalidDemoMode(t *testing.T) {
+	t.Setenv("HUB_DEMO_MODE", "maybe")
+	if _, err := Load(); err == nil {
+		t.Fatal("Load() accepted invalid HUB_DEMO_MODE")
 	}
 }

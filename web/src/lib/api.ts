@@ -141,6 +141,14 @@ export interface IssuesQuery {
   offset?: number
 }
 
+export interface InstancesResponse {
+  refreshed_at: string
+  instances: InstanceSummary[]
+  total: number
+  limit: number
+  offset: number
+}
+
 export class ApiError extends Error {
   status: number
   code: string
@@ -219,4 +227,8 @@ export function fetchIssues(query: IssuesQuery = {}, signal?: AbortSignal): Prom
   }
   const search = params.toString()
   return requestJson<IssuesResponse>(`/api/tasks${search ? `?${search}` : ''}`, { signal })
+}
+
+export function fetchInstances(signal?: AbortSignal): Promise<InstancesResponse> {
+  return requestJson<InstancesResponse>('/api/instances?limit=500', { signal })
 }

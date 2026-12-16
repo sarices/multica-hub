@@ -1,6 +1,7 @@
 import { useEffect } from 'react'
 import { AppShell } from './layout/AppShell'
 import { RouterProvider, useRouter } from './lib/router'
+import { InstancesPage } from './pages/InstancesPage'
 import { OverviewPage } from './pages/OverviewPage'
 import { PlaceholderPage } from './pages/PlaceholderPage'
 import { AutopilotPage } from './pages/AutopilotPage'
@@ -21,13 +22,7 @@ function AppRoutes() {
     case '/':
       return <OverviewPage />
     case '/instances':
-      return (
-        <PlaceholderPage
-          title="实例"
-          subtitle="管理已接入的 Multica 实例。"
-          description="实例列表、健康统计与「添加实例」入口由五页前端-2 任务在此路由下实现。"
-        />
-      )
+      return <InstancesPage />
     case '/tasks':
       return <TasksPage />
     case '/autopilot':

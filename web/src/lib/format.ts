@@ -44,14 +44,15 @@ export function anomalySeverityLabel(severity: string): string {
 }
 
 const instanceStatusMap: Record<string, StatusMeta> = {
-  ok: { label: '正常', tone: 'success' },
+  ok: { label: '健康', tone: 'success' },
   error: { label: '异常', tone: 'danger' },
   unsupported: { label: '版本不支持', tone: 'warning' },
   pending: { label: '待轮询', tone: 'neutral' },
 }
 
-export function instanceStatusMeta(status: string): StatusMeta {
-  return instanceStatusMap[status] ?? { label: status || '未知', tone: 'neutral' }
+export function instanceStatusMeta(status?: string): StatusMeta {
+  const raw = status?.trim() ?? ''
+  return instanceStatusMap[raw.toLowerCase()] ?? { label: raw || '未知状态', tone: 'neutral' }
 }
 
 const runtimeStatusMap: Record<string, StatusMeta> = {

@@ -2,6 +2,7 @@ import type { ReactNode } from 'react'
 import { Link, NavLink } from '../lib/router'
 import {
   AutopilotIcon,
+  BrandLogoIcon,
   InstancesIcon,
   OverviewIcon,
   RuntimesIcon,
@@ -22,9 +23,7 @@ export function AppShell({ children }: { children: ReactNode }) {
       <aside className="sidebar">
         <Link className="brand" to="/" aria-label="Multica Hub 首页">
           <span className="brand-mark" aria-hidden="true">
-            <span />
-            <span />
-            <span />
+            <BrandLogoIcon />
           </span>
           <span className="brand-copy">
             <strong>Multica Hub</strong>

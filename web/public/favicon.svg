@@ -1,7 +1,7 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
-  <rect width="64" height="64" rx="16" fill="#143d33"/>
-  <path d="M21 23h22M21 23l11 19M43 23 32 42" fill="none" stroke="#f9f5e9" stroke-width="3" stroke-linecap="round" opacity=".55"/>
-  <circle cx="21" cy="23" r="6" fill="#a8e6c9"/>
-  <circle cx="43" cy="23" r="6" fill="#f9f5e9"/>
-  <circle cx="32" cy="42" r="6" fill="#ff9d5c"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="356 162 342 342">
+  <!-- Multica Hub 图标（涟漪信号）：中心节点 + 三道广播弧线，仅用于 header / favicon -->
+  <path d="M 400 340 A 120 120 0 0 1 520 460" fill="none" stroke="#00B8FF" stroke-width="36" stroke-linecap="round"/>
+  <path d="M 400 260 A 200 200 0 0 1 600 460" fill="none" stroke="#FF4D8D" stroke-width="36" stroke-linecap="round"/>
+  <path d="M 400 180 A 280 280 0 0 1 680 460" fill="none" stroke="#6A1FFF" stroke-width="36" stroke-linecap="round"/>
+  <circle cx="400" cy="460" r="44" fill="#6A1FFF"/>
 </svg>

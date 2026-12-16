@@ -27,6 +27,10 @@
 │   └── src/
 ├── Dockerfile               多阶段构建：前端静态资源 + Go 单二进制
 ├── compose.yaml             单服务部署编排
+├── deploy/
+│   ├── atelier/docker-compose.yml  atelier 生产编排（Tailscale 3100、持久化数据目录）
+│   └── deploy-to-atelier.sh        同步源码、重建并健康检查的部署脚本
+├── .github/workflows/deploy-atelier.yml  push main / 手动触发自动部署
 ├── Makefile                 常用开发与构建命令
 └── .env.example             Compose 环境变量示例
 ```
@@ -119,6 +123,58 @@ Compose 使用命名卷 `hub-data` 挂载到容器 `/data`，保存 Hub 自身�
 3. `alpine:3.22` 仅保留二进制、前端 `dist`、CA 证书与 `/data` 目录，使用非 root 用户 `10001` 运行。
 
 Compose 以只读根文件系统（`/data` 卷可写）、`no-new-privileges` 和内置 `/api/health` 健康检查运行容器。
+
+构建参数 `GOPROXY`、`NPM_REGISTRY`、`ALPINE_MIRROR` 可覆盖依赖源；`deploy/atelier/docker-compose.yml` 默认使用 `mirrors.tencent.com/go`、`registry.npmmirror.com` 与 `mirrors.aliyun.com`，避免 atelier 访问官方源超时。
+
+## 自动部署到 atelier（GitHub Actions）
+
+`.github/workflows/deploy-atelier.yml` 在 push 到 `main` 以及手动 `workflow_dispatch` 时，通过 SSH 把最新代码部署到 atelier（`122.152.224.55`），与 demo 实例同机、仅经 Tailscale 访问：`http://100.79.24.69:3100`。
+
+### 部署方式
+
+- atelier 上的 `/data/docker/multica-hub` 是纯文件目录（不是 git 仓库），因此不使用 `git pull`：`deploy/deploy-to-atelier.sh` 用 `rsync` 将仓库同步到 `/data/docker/multica-hub/src/`（远端没有 rsync 时自动回退为 tar over SSH）。
+- 每次部署会用 `deploy/atelier/docker-compose.yml` 更新 `/data/docker/multica-hub/docker-compose.yml`，再以 `VERSION=<commit SHA>` 执行 `docker compose build` 和 `docker compose up -d --remove-orphans`，重建并重启 `multica-hub` 容器。
+- 部署不会覆盖 atelier 上已有的 `/data/docker/multica-hub/.env` 和 `/data/docker/multica-hub/data/`；脚本会校验部署前后 `.env` 的 SHA-256 保持一致。
+- 部署完成前在 atelier 本机做健康检查（最多等待 90 秒）：`GET http://100.79.24.69:3100/api/health` 返回 `status=ok` 且 `version` 等于本次提交 SHA、`GET /api/overview` 返回 200、`GET /` 返回 200。任一检查失败时 Action 明确报错并输出 `docker compose ps` 与最近 100 行容器日志。
+- atelier 上 Hub 是单容器（后端 API 与前端静态资源同进程），监听 Tailscale IP `100.79.24.69:3100`；同机 demo 实例的后端 8080 / 前端 3000 属于 demo 自己的 compose 栈，不在本次部署的健康检查范围内。
+- SSH 主机公钥固定在同仓库的 `.github/atelier_known_hosts`，工作流不使用 `ssh-keyscan`（避免触发 atelier 的 fail2ban）。
+
+### 一次性配置
+
+1. 生成部署专用 SSH 密钥（不要提交私钥到仓库）：
+
+   ```bash
+   ssh-keygen -t ed25519 -C "github-actions-multica-hub" -f atelier_deploy -N ""
+   ```
+
+2. 将公钥加入 atelier 的 `/root/.ssh/authorized_keys`：
+
+   ```bash
+   ssh atelier 'mkdir -p ~/.ssh && chmod 700 ~/.ssh && cat >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys' < atelier_deploy.pub
+   ```
+
+3. 在 GitHub 仓库添加 Actions Secret：
+   - 页面：`Settings → Secrets and variables → Actions → New repository secret`
+   - Name：`ATELIER_SSH_KEY`
+   - Secret：`atelier_deploy` 私钥文件的完整内容（含 `BEGIN/END` 行）
+
+   或使用 `gh`：
+
+   ```bash
+   gh secret set ATELIER_SSH_KEY -R sarices/multica-hub < atelier_deploy
+   ```
+
+4. 确认 atelier 已具备部署前提：`/data/docker/multica-hub/.env` 已准备好（保留 `HUB_ENCRYPTION_KEY` 等配置）、`/data/docker/multica-hub/data/` 持久化目录存在、Docker Compose 可用、`multica_default` Docker 网络存在（demo 实例的 compose 网络）。`rsync` 可选，缺失时脚本自动改用 tar over SSH。
+
+### 手动触发
+
+在 GitHub Actions 页面选择 `Deploy to atelier → Run workflow → Branch: main`，或执行：
+
+```bash
+gh workflow run deploy-atelier.yml -R sarices/multica-hub --ref main
+```
+
+手动触发同样部署所选分支的最新提交并执行全部健康检查。
 
 ## 配置
 

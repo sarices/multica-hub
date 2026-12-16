@@ -1,7 +1,7 @@
 SHELL := /bin/sh
 
 VERSION ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo dev)
-HUB_PORT ?= 8080
+HUB_PORT ?= 3100
 
 .PHONY: dev-backend dev-frontend install-frontend typecheck test build build-frontend build-backend preview compose-up compose-down
 

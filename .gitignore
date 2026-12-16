@@ -1,6 +1,7 @@
 bin/
 dist/
 node_modules/
+data/
 coverage/
 *.tsbuildinfo
 *.test

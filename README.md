@@ -28,6 +28,7 @@
 ├── Dockerfile               多阶段构建：前端静态资源 + Go 单二进制
 ├── compose.yaml             单服务部署编排
 ├── deploy/
+│   ├── atelier/Dockerfile          atelier 后端镜像（复用 Runner 构建好的 web/dist）
 │   ├── atelier/docker-compose.yml  atelier 生产编排（Tailscale 3100、持久化数据目录）
 │   └── deploy-to-atelier.sh        同步源码、重建并健康检查的部署脚本
 ├── .github/workflows/deploy-atelier.yml  push main / 手动触发自动部署
@@ -116,7 +117,7 @@ HUB_PORT=18080 docker compose up --build -d
 
 Compose 使用命名卷 `hub-data` 挂载到容器 `/data`，保存 Hub 自身的 SQLite 数据库与自动生成的 master key。请把该卷与 master key 一并备份；丢失 master key 后已保存的 PAT 与数据库密码将无法解密。
 
-镜像构建分为三个阶段：
+本地/通用镜像（根目录 `Dockerfile`）构建分为三个阶段：
 
 1. `node:22-bookworm-slim` 安装依赖并构建前端静态资源。
 2. `golang:1.24-alpine` 下载模块依赖并编译静态链接的 Go 单二进制，通过 `VERSION` 注入版本号。
@@ -124,7 +125,7 @@ Compose 使用命名卷 `hub-data` 挂载到容器 `/data`，保存 Hub 自身�
 
 Compose 以只读根文件系统（`/data` 卷可写）、`no-new-privileges` 和内置 `/api/health` 健康检查运行容器。
 
-构建参数 `GOPROXY`、`NPM_REGISTRY`、`ALPINE_MIRROR` 可覆盖依赖源；`deploy/atelier/docker-compose.yml` 默认使用 `mirrors.tencent.com/go`、`registry.npmmirror.com` 与 `mirrors.aliyun.com`，避免 atelier 访问官方源超时。
+构建参数 `GOPROXY`、`NPM_REGISTRY`、`ALPINE_MIRROR` 可覆盖依赖源；`deploy/atelier/Dockerfile` 只构建 Go 后端并直接复制预构建的 `web/dist`，`deploy/atelier/docker-compose.yml` 默认使用 `mirrors.tencent.com/go` 与 `mirrors.aliyun.com`，避免 atelier 访问官方源超时。
 
 ## 自动部署到 atelier（GitHub Actions）
 
@@ -132,8 +133,9 @@ Compose 以只读根文件系统（`/data` 卷可写）、`no-new-privileges` �
 
 ### 部署方式
 
-- atelier 上的 `/data/docker/multica-hub` 是纯文件目录（不是 git 仓库），因此不使用 `git pull`：`deploy/deploy-to-atelier.sh` 用 `rsync` 将仓库同步到 `/data/docker/multica-hub/src/`（远端没有 rsync 时自动回退为 tar over SSH）。
-- 每次部署会用 `deploy/atelier/docker-compose.yml` 更新 `/data/docker/multica-hub/docker-compose.yml`，再以 `VERSION=<commit SHA>` 执行 `docker compose build` 和 `docker compose up -d --remove-orphans`，重建并重启 `multica-hub` 容器。
+- **前端在 GitHub Actions Runner 上从源码构建**：工作流先用 `actions/setup-node@v4`（Node 22）执行 `cd web && npm ci && npm run build` 生成 `web/dist`；构建失败会直接终止工作流，不会进入 SSH/部署步骤。
+- 前端源码不会上传到 atelier：`deploy/deploy-to-atelier.sh` 用 `rsync` 同步仓库时只带 `web/dist/`，并把 atelier 上遗留的前端源码目录清理掉，部署前校验远端 `web/` 下只有 `dist`。
+- 后端仍在 atelier 上构建：同步会用 `deploy/atelier/docker-compose.yml` 更新 `/data/docker/multica-hub/docker-compose.yml`，以 `VERSION=<commit SHA>` 使用 `deploy/atelier/Dockerfile` 执行 `docker compose build`（仅编译 Go 后端并复制 Runner 产出的 `web/dist`）和 `docker compose up -d --remove-orphans`，重建并重启 `multica-hub` 容器。
 - 部署不会覆盖 atelier 上已有的 `/data/docker/multica-hub/.env` 和 `/data/docker/multica-hub/data/`；脚本会校验部署前后 `.env` 的 SHA-256 保持一致。
 - 部署完成前在 atelier 本机做健康检查（最多等待 90 秒）：`GET http://100.79.24.69:3100/api/health` 返回 `status=ok` 且 `version` 等于本次提交 SHA、`GET /api/overview` 返回 200、`GET /` 返回 200。任一检查失败时 Action 明确报错并输出 `docker compose ps` 与最近 100 行容器日志。
 - atelier 上 Hub 是单容器（后端 API 与前端静态资源同进程），监听 Tailscale IP `100.79.24.69:3100`；同机 demo 实例的后端 8080 / 前端 3000 属于 demo 自己的 compose 栈，不在本次部署的健康检查范围内。
@@ -164,7 +166,7 @@ Compose 以只读根文件系统（`/data` 卷可写）、`no-new-privileges` �
    gh secret set ATELIER_SSH_KEY -R sarices/multica-hub < atelier_deploy
    ```
 
-4. 确认 atelier 已具备部署前提：`/data/docker/multica-hub/.env` 已准备好（保留 `HUB_ENCRYPTION_KEY` 等配置）、`/data/docker/multica-hub/data/` 持久化目录存在、Docker Compose 可用、`multica_default` Docker 网络存在（demo 实例的 compose 网络）。`rsync` 可选，缺失时脚本自动改用 tar over SSH。
+4. 确认 atelier 已具备部署前提：`/data/docker/multica-hub/.env` 已准备好（保留 `HUB_ENCRYPTION_KEY` 等配置）、`/data/docker/multica-hub/data/` 持久化目录存在、Docker Compose 与 `rsync` 可用、`multica_default` Docker 网络存在（demo 实例的 compose 网络）。
 
 ### 手动触发
 

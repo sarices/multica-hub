@@ -4,7 +4,9 @@ set -euo pipefail
 # Deploy Multica Hub to atelier (same host as the demo Multica instance).
 # atelier keeps /data/docker/multica-hub as plain files rather than a git
 # checkout, so the source tree is synced to src/ and the existing top-level
-# .env and data/ directory are left untouched.
+# .env and data/ directory are left untouched. The frontend must already be
+# built (web/dist) before running this script; only web/dist is synced to
+# atelier and the backend image is built there from deploy/atelier/Dockerfile.
 # Usage: deploy/deploy-to-atelier.sh [ssh-host]
 HOST="${1:-atelier}"
 REMOTE_DIR="/data/docker/multica-hub"
@@ -18,45 +20,47 @@ fail() {
   exit 1
 }
 
+test -f "${REPO_DIR}/web/dist/index.html" || fail "frontend build output web/dist/index.html is missing; run 'cd web && npm ci && npm run build' before deploying"
+command -v rsync >/dev/null 2>&1 || fail "rsync is required locally to deploy"
+
 echo "==> Checking prerequisites on ${HOST}"
 ssh -o ConnectTimeout=15 "$HOST" "set -eu
   test -f '${REMOTE_DIR}/.env' || { echo 'error: ${REMOTE_DIR}/.env is missing; refusing to deploy without existing .env' >&2; exit 1; }
   command -v docker >/dev/null 2>&1 || { echo 'error: docker is not installed on atelier' >&2; exit 1; }
   docker compose version >/dev/null 2>&1 || { echo 'error: docker compose plugin is not installed on atelier' >&2; exit 1; }
+  command -v rsync >/dev/null 2>&1 || { echo 'error: rsync is not installed on atelier' >&2; exit 1; }
   mkdir -p '${REMOTE_DIR}/src' '${REMOTE_DIR}/data'
 "
 
 ENV_HASH_BEFORE="$(ssh -o ConnectTimeout=15 "$HOST" "sha256sum '${REMOTE_DIR}/.env' | awk '{print \$1}'")"
 
 echo "==> Syncing repository to ${HOST}:${REMOTE_DIR}/src (VERSION=${VERSION})"
-if ssh -o ConnectTimeout=15 "$HOST" 'command -v rsync >/dev/null 2>&1'; then
-  echo "    using rsync"
-  rsync -az --delete \
-    --exclude '.git' \
-    --exclude '.github' \
-    --exclude '.DS_Store' \
-    --exclude 'node_modules' \
-    --exclude 'dist' \
-    --exclude 'bin' \
-    --exclude 'data' \
-    --exclude 'coverage' \
-    --exclude '.env' \
-    --exclude '*.log' \
-    -e "ssh -o BatchMode=yes -o ConnectTimeout=15" \
-    "${REPO_DIR}/" "${HOST}:${REMOTE_DIR}/src/"
-else
-  echo "    rsync not available on ${HOST}; falling back to tar over ssh"
-  tar -C "${REPO_DIR}" \
-    --exclude './.git' \
-    --exclude './.github' \
-    --exclude './web/node_modules' \
-    --exclude './web/dist' \
-    --exclude './backend/data' \
-    --exclude './data' \
-    --exclude './bin' \
-    --exclude './.env' \
-    -czf - . | ssh -o ConnectTimeout=15 "$HOST" "rm -rf '${REMOTE_DIR}/src' && mkdir -p '${REMOTE_DIR}/src' && tar -xzf - -C '${REMOTE_DIR}/src'"
-fi
+rsync -az --delete \
+  --include '/web/dist/' \
+  --include '/web/dist/***' \
+  --exclude '/web/*' \
+  --exclude '.git' \
+  --exclude '.github' \
+  --exclude '.DS_Store' \
+  --exclude 'node_modules' \
+  --exclude 'bin' \
+  --exclude 'data' \
+  --exclude 'coverage' \
+  --exclude '.env' \
+  --exclude '*.log' \
+  -e "ssh -o BatchMode=yes -o ConnectTimeout=15" \
+  "${REPO_DIR}/" "${HOST}:${REMOTE_DIR}/src/"
+
+echo "==> Verifying only built frontend assets are present on ${HOST}"
+ssh -o ConnectTimeout=15 "$HOST" "set -eu
+  test -f '${REMOTE_DIR}/src/web/dist/index.html' || { echo 'error: web/dist/index.html missing on atelier' >&2; exit 1; }
+  find '${REMOTE_DIR}/src/web' -mindepth 1 -maxdepth 1 ! -name dist -exec rm -rf {} +
+  if find '${REMOTE_DIR}/src/web' -mindepth 1 -maxdepth 1 ! -name dist | grep -q .; then
+    echo 'error: unexpected frontend source files present on atelier' >&2
+    exit 1
+  fi
+  test -f '${REMOTE_DIR}/src/deploy/atelier/Dockerfile' || { echo 'error: atelier backend Dockerfile missing' >&2; exit 1; }
+"
 
 echo "==> Installing atelier compose file"
 ssh -o ConnectTimeout=15 "$HOST" "install -m 644 '${REMOTE_DIR}/src/deploy/atelier/docker-compose.yml' '${REMOTE_DIR}/docker-compose.yml'"

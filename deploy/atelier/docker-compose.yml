@@ -4,11 +4,10 @@ services:
   hub:
     build:
       context: ./src
-      dockerfile: Dockerfile
+      dockerfile: deploy/atelier/Dockerfile
       args:
         VERSION: ${VERSION:-dev}
         GOPROXY: ${GOPROXY:-https://mirrors.tencent.com/go,https://goproxy.cn,direct}
-        NPM_REGISTRY: ${NPM_REGISTRY:-https://registry.npmmirror.com}
         ALPINE_MIRROR: ${ALPINE_MIRROR:-https://mirrors.aliyun.com}
     image: multica-hub:latest
     container_name: multica-hub

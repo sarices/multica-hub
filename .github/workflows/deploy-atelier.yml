@@ -1,0 +1,105 @@
+name: Deploy to atelier
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-atelier
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  build-web:
+    name: Build frontend
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Build frontend
+        run: |
+          cd web
+          npm ci --no-audit --no-fund
+          npm run build
+          test -f dist/index.html
+
+      - name: Upload frontend build
+        uses: actions/upload-artifact@v4
+        with:
+          name: web-dist
+          path: web/dist
+          if-no-files-found: error
+          retention-days: 1
+
+  deploy:
+    name: Deploy Multica Hub
+    needs: build-web
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      ATELIER_HOST: 122.152.224.55
+      ATELIER_USER: root
+      HUB_HEALTH_URL: http://100.79.24.69:3100
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download frontend build
+        uses: actions/download-artifact@v4
+        with:
+          name: web-dist
+          path: web/dist
+
+      - name: Validate deployment secret
+        env:
+          ATELIER_SSH_KEY: ${{ secrets.ATELIER_SSH_KEY }}
+        run: |
+          if [ -z "$ATELIER_SSH_KEY" ]; then
+            echo "::error::Repository secret ATELIER_SSH_KEY is not configured. See README '自动部署到 atelier'." >&2
+            exit 1
+          fi
+
+      - name: Configure SSH
+        env:
+          ATELIER_SSH_KEY: ${{ secrets.ATELIER_SSH_KEY }}
+        run: |
+          set -euo pipefail
+          install -d -m 700 ~/.ssh
+          printf '%s\n' "$ATELIER_SSH_KEY" > ~/.ssh/atelier_deploy
+          chmod 600 ~/.ssh/atelier_deploy
+          ssh-keygen -y -f ~/.ssh/atelier_deploy >/dev/null
+          cp .github/atelier_known_hosts ~/.ssh/known_hosts
+          chmod 600 ~/.ssh/known_hosts
+          cat > ~/.ssh/config <<EOF
+          Host atelier
+            HostName $ATELIER_HOST
+            User $ATELIER_USER
+            Port 22
+            IdentityFile ~/.ssh/atelier_deploy
+            IdentitiesOnly yes
+            UserKnownHostsFile ~/.ssh/known_hosts
+          EOF
+          chmod 600 ~/.ssh/config
+
+      - name: Verify SSH access
+        run: |
+          ssh -o BatchMode=yes -o ConnectTimeout=15 atelier 'echo "SSH to atelier OK: $(hostname)"'
+
+      - name: Deploy Hub to atelier
+        env:
+          VERSION: ${{ github.sha }}
+        run: |
+          deploy/deploy-to-atelier.sh atelier

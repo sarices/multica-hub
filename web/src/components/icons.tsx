@@ -187,6 +187,15 @@ export function ChevronRightIcon(props: IconProps) {
   )
 }
 
+export function LogoutIcon(props: IconProps) {
+  return (
+    <IconBase {...props}>
+      <path d="M9 4H5.8A1.8 1.8 0 004 5.8v12.4A1.8 1.8 0 005.8 20H9" />
+      <path d="M15.5 8l4 4-4 4M19.5 12H9.5" />
+    </IconBase>
+  )
+}
+
 export function BrandLogoIcon(props: IconProps) {
   return (
     <svg

@@ -141,6 +141,11 @@ export interface IssuesQuery {
   offset?: number
 }
 
+export interface AuthStatus {
+  authenticated: boolean
+  demo_mode: boolean
+}
+
 export interface InstancesResponse {
   refreshed_at: string
   instances: InstanceSummary[]
@@ -166,6 +171,18 @@ interface ErrorEnvelope {
     code?: string
     message?: string
   }
+}
+
+const AUTH_ENDPOINTS = new Set(['/api/auth/login', '/api/auth/logout', '/api/auth/status'])
+
+let unauthorizedHandler: (() => void) | null = null
+
+export function setUnauthorizedHandler(handler: (() => void) | null): void {
+  unauthorizedHandler = handler
+}
+
+function isAuthEndpoint(path: string): boolean {
+  return AUTH_ENDPOINTS.has(path.split('?')[0])
 }
 
 export async function requestJson<T>(path: string, init: RequestInit = {}): Promise<T> {
@@ -200,6 +217,9 @@ export async function requestJson<T>(path: string, init: RequestInit = {}): Prom
     } catch {
       // Keep the HTTP status fallback when the error body is not JSON.
     }
+    if (response.status === 401 && !isAuthEndpoint(path)) {
+      unauthorizedHandler?.()
+    }
     throw new ApiError(message, response.status, code)
   }
 
@@ -208,6 +228,38 @@ export async function requestJson<T>(path: string, init: RequestInit = {}): Prom
   } catch {
     throw new ApiError('接口返回的数据无法解析', response.status, 'invalid_response')
   }
+}
+
+function normalizeAuthStatus(status: AuthStatus): AuthStatus {
+  return {
+    authenticated: Boolean(status.authenticated),
+    demo_mode: Boolean(status.demo_mode),
+  }
+}
+
+export async function fetchAuthStatus(signal?: AbortSignal): Promise<AuthStatus> {
+  try {
+    return normalizeAuthStatus(await requestJson<AuthStatus>('/api/auth/status', { signal }))
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 401) {
+      return { authenticated: false, demo_mode: false }
+    }
+    throw error
+  }
+}
+
+export async function login(token: string): Promise<AuthStatus> {
+  const status = await requestJson<AuthStatus>('/api/auth/login', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ token }),
+  })
+  return normalizeAuthStatus(status)
+}
+
+export async function logout(): Promise<AuthStatus> {
+  const status = await requestJson<AuthStatus>('/api/auth/logout', { method: 'POST' })
+  return normalizeAuthStatus(status)
 }
 
 export function fetchOverview(signal?: AbortSignal): Promise<Overview> {

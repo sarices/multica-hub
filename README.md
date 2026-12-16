@@ -2,7 +2,7 @@
 
 面向自建 Multica 实例的独立多实例管理后台。仓库采用 `backend/` + `web/` 的 monorepo 结构：后端使用 Go，前端使用 React + Vite。
 
-> 当前为 M1-1 工程脚手架，只提供健康检查与基础界面，不包含认证、实例接入或数据库管理能力，请勿直接暴露到公网。
+当前后端提供健康检查、实例注册表、60 秒轮询缓存（含异常检测）以及只读的仪表盘查询 API（总览 / 实例 / 任务 / autopilot 运行 / 运行时等）。对受管 Multica 实例只发起读取操作，不提供任何写回接口；Hub 自身目前不包含认证，请勿直接暴露到公网。
 
 ## 目录结构
 
@@ -11,9 +11,17 @@
 ├── backend/                 Go module
 │   ├── cmd/server/          服务入口
 │   └── internal/
+│       ├── api/             只读仪表盘查询 API 与聚合
 │       ├── config/          环境变量配置
+│       ├── crypto/          AES-256-GCM 凭据加密
+│       ├── database/        Hub SQLite 打开与迁移
 │       ├── httpapi/         API、静态资源托管与测试
+│       ├── httpx/           中间件与 JSON 错误响应
+│       ├── hub/             版本门控与快照抓取适配
+│       ├── instance/        实例注册表 CRUD
+│       ├── multica/         只读 Multica 上游客户端
 │       └── poller/          实例轮询、异常检测与 SQLite 持久化
+│       └── version/         Multica schema 版本检测
 ├── web/                     React + Vite + TypeScript 前端
 │   ├── public/
 │   └── src/
@@ -102,20 +110,29 @@ docker compose down
 HUB_PORT=18080 docker compose up --build -d
 ```
 
+Compose 使用命名卷 `hub-data` 挂载到容器 `/data`，保存 Hub 自身的 SQLite 数据库与自动生成的 master key。请把该卷与 master key 一并备份；丢失 master key 后已保存的 PAT 与数据库密码将无法解密。
+
 镜像构建分为三个阶段：
 
 1. `node:22-bookworm-slim` 安装依赖并构建前端静态资源。
 2. `golang:1.24-alpine` 下载模块依赖并编译静态链接的 Go 单二进制，通过 `VERSION` 注入版本号。
-3. `alpine:3.22` 仅保留二进制、前端 `dist` 与 CA 证书，使用非 root 用户 `10001` 运行。
+3. `alpine:3.22` 仅保留二进制、前端 `dist`、CA 证书与 `/data` 目录，使用非 root 用户 `10001` 运行。
 
-Compose 以只读根文件系统、`no-new-privileges` 和内置 `/api/health` 健康检查运行容器。
+Compose 以只读根文件系统（`/data` 卷可写）、`no-new-privileges` 和内置 `/api/health` 健康检查运行容器。
 
 ## 配置
 
 | 环境变量 | 默认值 | 说明 |
 | --- | --- | --- |
 | `HUB_ADDR` | `0.0.0.0:8080` | 后端监听地址，必须满足 `host:port` 格式 |
+| `HUB_DATA_DIR` | `./data` | 数据目录，容器内默认 `/data` |
+| `HUB_DB_PATH` | `<HUB_DATA_DIR>/multica-hub.db` | Hub 自身 SQLite 数据库路径 |
+| `HUB_ENCRYPTION_KEY` | 空 | 32 字节 master key（hex 或 base64），优先于 key 文件；生产建议由密钥管理注入 |
+| `HUB_ENCRYPTION_KEY_FILE` | `<HUB_DATA_DIR>/master.key` | master key 文件路径；为空时首次启动自动生成 `0600` 文件 |
+| `HUB_CORS_ORIGINS` | `*` | 允许的跨域来源，逗号分隔或 `*` |
 | `HUB_STATIC_DIR` | 空 | 前端构建产物目录；为空时仅提供 API |
+| `HUB_POLL_INTERVAL` | `60s` | 仪表盘快照轮询间隔（正 Go duration） |
+| `HUB_REQUEST_TIMEOUT` | `15s` | 上游 Multica API / 数据库请求超时（正 Go duration） |
 | `VITE_API_PROXY_TARGET` | `http://127.0.0.1:8080` | Vite 开发服务器代理目标 |
 | `HUB_PORT` | `8080` | Compose 映射到宿主机的端口 |
 | `HUB_TAG` | `local` | Compose 本地镜像标签 |
@@ -123,6 +140,8 @@ Compose 以只读根文件系统、`no-new-privileges` 和内置 `/api/health` �
 | `TZ` | `Asia/Shanghai` | 容器时区 |
 
 设置 `HUB_STATIC_DIR` 时目录必须存在且包含 `index.html`，否则服务启动失败。
+
+`HUB_POLL_INTERVAL` 与 `HUB_REQUEST_TIMEOUT` 必须是正的 Go duration，否则服务启动失败。
 
 ## API
 
@@ -149,6 +168,44 @@ Compose 以只读根文件系统、`no-new-privileges` 和内置 `/api/health` �
 }
 ```
 
+### 实例注册表
+
+Hub 自身管理多个自建 Multica 实例，写操作只作用于 Hub 的实例注册表，不会修改受管 Multica 实例：
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| `GET` | `/api/instances` | 实例列表（含实时状态、KPI 计数、版本门控结果） |
+| `GET` | `/api/instances/{id}` | 单个实例详情 |
+| `POST` | `/api/instances` | 注册实例，返回脱敏视图 |
+| `PUT` / `PATCH` | `/api/instances/{id}` | 局部更新；省略/空密钥字段保留原密钥 |
+| `DELETE` | `/api/instances/{id}` | 移除实例 |
+
+`owner_pat` 与 `db_password` 只写不读，任何响应都只返回 `has_owner_pat` / `has_db_password`，不返回明文。
+
+### 只读仪表盘查询 API
+
+所有仪表盘数据来自轮询缓存（默认每 60 秒刷新），对上游 Multica 只发起 GET 读取；任务、autopilot、运行时、agent 均无写接口。
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| `GET` | `/api/overview` | KPI、任务状态分布、异常分布、最近任务、按实例汇总 |
+| `GET` | `/api/instances` | 实例列表，附加 `status` / `counts` / 版本门控与同步时间 |
+| `GET` | `/api/instances/{id}` | 单个实例摘要 |
+| `GET` | `/api/tasks` | 跨实例任务列表，支持筛选、facets 与分页 |
+| `GET` | `/api/issues` | `/api/tasks` 的别名 |
+| `GET` | `/api/autopilots` | autopilot 定义与最近运行摘要 |
+| `GET` | `/api/autopilot-runs` | 跨实例 autopilot 运行记录 |
+| `GET` | `/api/autopilots/{id}/runs` | 单个 autopilot 的运行记录 |
+| `GET` | `/api/runtimes` | agent 运行时列表（在线状态、绑定 agent） |
+| `GET` | `/api/agents` | 活跃 agent 列表 |
+| `GET` | `/api/anomalies` | 活跃异常列表 |
+
+实例状态取值：`ok`（轮询成功）、`error`（数据库/API 检查失败）、`unsupported`（schema 版本不在支持范围，不参与聚合且不返回缓存数据/异常）、`pending`（尚未完成首次轮询）。
+
+通用查询参数：`limit`（默认任务/运行 50、其余 200，上限 500）、`offset`、`instance_id(s)`、`workspace_id(s)`、`q`，以及按资源的 `status(es)`、`priority(ies)`、`assignee_type(s)`、`autopilot_id(s)`、`provider(s)`、`type(s)`、`severity(ies)`、`subject_type(s)`。无效 `limit` / `offset` 返回 `400 invalid_query` 与 `error.fields`。
+
+列表响应统一包含 `refreshed_at`、`total`、`limit`、`offset` 与资源数组（空数组为 `[]`），任务列表额外返回 `facets`（`by_instance` / `by_status` / `by_priority`）。
+
 ## 常用命令
 
 ```bash
@@ -168,11 +225,13 @@ cd backend && go test -race ./...
 cd web && npm run typecheck && npm run build
 ```
 
-后端测试覆盖 `internal/poller` 的轮询、异常检测与 SQLite 持久化，以及脚手架新增的配置加载、健康检查、JSON 404、静态文件缓存策略、SPA 回退、路径穿越防护与错误方法拒绝。
+后端测试覆盖实例注册表与凭据加密、版本门控、轮询与异常检测、只读查询 API 聚合/筛选/分页/脱敏，以及配置加载、健康检查、JSON 404、静态文件缓存策略、SPA 回退、路径穿越防护与错误方法拒绝。
 
 ## 部署注意事项
 
-- 服务无状态，不需要持久化卷，适合只读根文件系统。
+- Hub 需要持久化卷保存 SQLite 数据库与 master key（Compose 默认 `/data` + `hub-data` 卷）；`HUB_ENCRYPTION_KEY` 未显式配置时会自动生成 `master.key`，请与数据库一同备份。
+- 对受管 Multica 实例只做只读 GET 查询与 schema 版本检测，不写回任何业务数据；版本不支持的实例不会进入聚合结果。
+- 若显式配置 `HUB_ENCRYPTION_KEY`，部署时保持稳定；更换密钥会导致已存凭据无法解密。
 - 前端为 SPA，后端对非 `/api/*` 的 GET/HEAD 请求回退到 `index.html`；缺失的静态资源直接返回 404。
 - 健康检查使用 `/api/health`，Compose 默认每 15 秒检查一次。
 - 当前没有鉴权，部署到共享网络前应先完成认证与访问控制。

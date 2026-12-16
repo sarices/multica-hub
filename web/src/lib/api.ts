@@ -120,6 +120,27 @@ export interface Overview {
   recent_issues: Issue[]
 }
 
+export interface IssueFacets {
+  by_instance: Record<string, number>
+  by_status: Record<string, number>
+  by_priority: Record<string, number>
+}
+
+export interface IssuesResponse {
+  refreshed_at?: string
+  issues: Issue[]
+  total: number
+  limit: number
+  offset: number
+  facets: IssueFacets
+}
+
+export interface IssuesQuery {
+  status?: string
+  limit?: number
+  offset?: number
+}
+
 export class ApiError extends Error {
   status: number
   code: string
@@ -183,4 +204,19 @@ export async function requestJson<T>(path: string, init: RequestInit = {}): Prom
 
 export function fetchOverview(signal?: AbortSignal): Promise<Overview> {
   return requestJson<Overview>('/api/overview', { signal })
+}
+
+export function fetchIssues(query: IssuesQuery = {}, signal?: AbortSignal): Promise<IssuesResponse> {
+  const params = new URLSearchParams()
+  if (query.status) {
+    params.set('status', query.status)
+  }
+  if (query.limit !== undefined) {
+    params.set('limit', String(query.limit))
+  }
+  if (query.offset !== undefined) {
+    params.set('offset', String(query.offset))
+  }
+  const search = params.toString()
+  return requestJson<IssuesResponse>(`/api/tasks${search ? `?${search}` : ''}`, { signal })
 }

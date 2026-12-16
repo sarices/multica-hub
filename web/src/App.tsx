@@ -4,6 +4,7 @@ import { RouterProvider, useRouter } from './lib/router'
 import { OverviewPage } from './pages/OverviewPage'
 import { PlaceholderPage } from './pages/PlaceholderPage'
 import { AutopilotPage } from './pages/AutopilotPage'
+import { TasksPage } from './pages/TasksPage'
 
 const knownPaths = new Set(['/', '/instances', '/tasks', '/autopilot', '/runtimes'])
 
@@ -28,13 +29,7 @@ function AppRoutes() {
         />
       )
     case '/tasks':
-      return (
-        <PlaceholderPage
-          title="任务"
-          subtitle="跨实例查看全部任务。"
-          description="状态筛选、任务表与分页由五页前端-3 任务在此路由下实现。"
-        />
-      )
+      return <TasksPage />
     case '/autopilot':
       return <AutopilotPage />
     case '/runtimes':

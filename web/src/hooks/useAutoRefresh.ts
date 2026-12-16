@@ -90,8 +90,13 @@ export function useAutoRefresh<T>(
 
   const run = useCallback(
     async () => {
-      if (!mountedRef.current || requestRef.current) {
+      if (!mountedRef.current) {
         return
+      }
+      if (requestRef.current) {
+        const previous = requestRef.current
+        requestRef.current = null
+        previous.controller.abort()
       }
       clearTimer()
 

@@ -100,8 +100,9 @@ func NewFetchAdapter(registry Registry, opts Options) *FetchAdapter {
 }
 
 // Preflight runs the schema_migrations version gate for every registered
-// instance. It is called once at startup so unsupported instances are rejected
-// and reported immediately, before the first poll cycle.
+// instance. Callers may run it at startup to populate gate results before the
+// first poll cycle; FetchSnapshot also runs the same gate check for each target
+// before touching the Multica HTTP API.
 func (a *FetchAdapter) Preflight(ctx context.Context) []GateRecord {
 	views, err := a.registry.List(ctx)
 	if err != nil {

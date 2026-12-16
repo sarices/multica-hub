@@ -497,6 +497,32 @@ func TestInstancesQueries(t *testing.T) {
 		t.Fatalf("status=ok filtered = %+v", okResp)
 	}
 
+	byID := decodeJSON[InstancesResponse](t, env.get(t, "/api/instances?instance_id=inst-alpha"))
+	if byID.Total != 1 || len(byID.Instances) != 1 || byID.Instances[0].ID != "inst-alpha" {
+		t.Fatalf("instance_id filtered = %+v", byID)
+	}
+
+	byIDs := decodeJSON[InstancesResponse](t, env.get(t, "/api/instances?instance_ids=inst-gamma,inst-alpha"))
+	if byIDs.Total != 2 || len(byIDs.Instances) != 2 ||
+		byIDs.Instances[0].ID != "inst-alpha" || byIDs.Instances[1].ID != "inst-gamma" {
+		t.Fatalf("instance_ids filtered = %+v", byIDs)
+	}
+
+	combinedIDs := decodeJSON[InstancesResponse](t, env.get(t, "/api/instances?instance_id=inst-alpha&instance_ids=inst-delta,inst-gamma"))
+	if combinedIDs.Total != 3 {
+		t.Fatalf("combined instance_id/instance_ids total = %d, want 3", combinedIDs.Total)
+	}
+
+	byIDsAndStatus := decodeJSON[InstancesResponse](t, env.get(t, "/api/instances?instance_ids=inst-alpha,inst-gamma&status=ok"))
+	if byIDsAndStatus.Total != 1 || byIDsAndStatus.Instances[0].ID != "inst-alpha" {
+		t.Fatalf("instance_ids+status filtered = %+v", byIDsAndStatus)
+	}
+
+	noInstances := decodeJSON[InstancesResponse](t, env.get(t, "/api/instances?instance_id=nonexistent"))
+	if noInstances.Total != 0 || len(noInstances.Instances) != 0 || noInstances.Instances == nil {
+		t.Fatalf("nonexistent instance_id filtered = %+v", noInstances)
+	}
+
 	search := decodeJSON[InstancesResponse](t, env.get(t, "/api/instances?q=gamma"))
 	if search.Total != 1 || search.Instances[0].ID != "inst-gamma" {
 		t.Fatalf("q=gamma filtered = %+v", search)
@@ -752,6 +778,18 @@ func TestRuntimesAgentsAndAnomaliesEndpoints(t *testing.T) {
 	if byType.Total != 0 {
 		t.Fatalf("type=runtime_offline (only on unsupported instance) total = %d, want 0", byType.Total)
 	}
+	wsAnomalies := decodeJSON[AnomaliesResponse](t, env.get(t, "/api/anomalies?workspace_id=ws-1"))
+	if wsAnomalies.Total != 2 || len(wsAnomalies.Anomalies) != 2 {
+		t.Fatalf("workspace_id=ws-1 = %+v", wsAnomalies)
+	}
+	wsMissing := decodeJSON[AnomaliesResponse](t, env.get(t, "/api/anomalies?workspace_id=ws-2"))
+	if wsMissing.Total != 0 || len(wsMissing.Anomalies) != 0 || wsMissing.Anomalies == nil {
+		t.Fatalf("workspace_id=ws-2 = %+v", wsMissing)
+	}
+	wsMulti := decodeJSON[AnomaliesResponse](t, env.get(t, "/api/anomalies?workspace_ids=ws-2,ws-1"))
+	if wsMulti.Total != 2 || len(wsMulti.Anomalies) != 2 {
+		t.Fatalf("workspace_ids=ws-2,ws-1 = %+v", wsMulti)
+	}
 	stale := decodeJSON[AnomaliesResponse](t, env.get(t, "/api/anomalies?q=stale"))
 	if stale.Total != 1 || stale.Anomalies[0].ID != "an-2" {
 		t.Fatalf("q=stale = %+v", stale)
@@ -759,6 +797,39 @@ func TestRuntimesAgentsAndAnomaliesEndpoints(t *testing.T) {
 	page := decodeJSON[AnomaliesResponse](t, env.get(t, "/api/anomalies?limit=1&offset=1"))
 	if page.Total != 2 || len(page.Anomalies) != 1 || page.Anomalies[0].ID != "an-2" {
 		t.Fatalf("anomaly pagination = %+v", page)
+	}
+}
+
+func TestFilterAnomaliesHonorsWorkspaceFilter(t *testing.T) {
+	items := []poller.Anomaly{
+		{ID: "a1", InstanceID: "inst-alpha", WorkspaceID: "ws-1", Type: poller.AnomalyTaskStale, Severity: poller.SeverityWarning, SubjectType: poller.SubjectTask},
+		{ID: "a2", InstanceID: "inst-alpha", WorkspaceID: "ws-2", Type: poller.AnomalyTaskStale, Severity: poller.SeverityWarning, SubjectType: poller.SubjectTask},
+		{ID: "a3", InstanceID: "inst-alpha", WorkspaceID: "ws-2", Type: poller.AnomalyRuntimeOffline, Severity: poller.SeverityError, SubjectType: poller.SubjectRuntime},
+	}
+	cases := []struct {
+		raw  string
+		want []string
+	}{
+		{"workspace_id=ws-1", []string{"a1"}},
+		{"workspace_ids=ws-1,ws-2&type=task_stale", []string{"a1", "a2"}},
+		{"workspace_id=ws-2&workspace_id=ws-1", []string{"a1", "a2", "a3"}},
+		{"workspace_id=missing", []string{}},
+	}
+	for _, tc := range cases {
+		req := httptest.NewRequest(http.MethodGet, "/api/anomalies?"+tc.raw, nil)
+		query, err := parseListQuery(req, defaultSmallLimit)
+		if err != nil {
+			t.Fatalf("parseListQuery(%q): %v", tc.raw, err)
+		}
+		got := filterAnomalies(items, query)
+		if len(got) != len(tc.want) {
+			t.Fatalf("filterAnomalies(%q) len = %d, want %d (%+v)", tc.raw, len(got), len(tc.want), got)
+		}
+		for i, wantID := range tc.want {
+			if got[i].ID != wantID {
+				t.Fatalf("filterAnomalies(%q)[%d] = %q, want %q", tc.raw, i, got[i].ID, wantID)
+			}
+		}
 	}
 }
 

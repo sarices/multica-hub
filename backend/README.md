@@ -224,7 +224,7 @@ Resource-specific filters:
 | `/api/autopilot-runs` | `status`, `autopilot_id` / `autopilot_ids`, `workspace_id` / `workspace_ids` (path form fixes `autopilot_id`) |
 | `/api/runtimes` | `status`, `provider` / `providers`, `workspace_id` / `workspace_ids` |
 | `/api/agents` | `status`, `workspace_id` / `workspace_ids` |
-| `/api/anomalies` | `type` / `types`, `severity` / `severities`, `subject_type` / `subject_types` |
+| `/api/anomalies` | `workspace_id` / `workspace_ids`, `type` / `types`, `severity` / `severities`, `subject_type` / `subject_types` |
 
 Invalid `limit` or `offset` returns `400 invalid_query` with `error.fields`.
 

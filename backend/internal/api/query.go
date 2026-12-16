@@ -304,6 +304,9 @@ func filterAgents(all []Agent, query listQuery) []Agent {
 func filterInstances(all []InstanceSummary, query listQuery) []InstanceSummary {
 	out := make([]InstanceSummary, 0, len(all))
 	for _, item := range all {
+		if !containsValue(query.instanceIDs, item.ID) {
+			continue
+		}
 		if !containsLower(query.statuses, item.Status) {
 			continue
 		}
@@ -319,6 +322,9 @@ func filterAnomalies(all []poller.Anomaly, query listQuery) []poller.Anomaly {
 	out := make([]poller.Anomaly, 0, len(all))
 	for _, item := range all {
 		if !containsValue(query.instanceIDs, item.InstanceID) {
+			continue
+		}
+		if !containsValue(query.workspaceIDs, item.WorkspaceID) {
 			continue
 		}
 		if !containsLower(query.anomalyTypes, string(item.Type)) {

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/sarices/multica-hub/backend/internal/api"
+	"github.com/sarices/multica-hub/backend/internal/auth"
 	"github.com/sarices/multica-hub/backend/internal/config"
 	hubcrypto "github.com/sarices/multica-hub/backend/internal/crypto"
 	"github.com/sarices/multica-hub/backend/internal/database"
@@ -54,6 +55,17 @@ func run() int {
 		return 1
 	}
 
+	authToken, tokenGenerated, err := auth.LoadOrCreateToken(cfg.AuthToken, cfg.DataDir)
+	if err != nil {
+		logger.Error("failed to initialize auth token", "error", err)
+		return 1
+	}
+	if tokenGenerated {
+		logger.Info("generated auth token", "token", authToken, "path", auth.TokenFilePath(cfg.DataDir))
+	}
+	authHandler := auth.NewHandler(authToken, auth.NewSessionStore(auth.SessionTTL), cfg.DemoMode)
+	authHandler.SetLogger(stdLogger)
+
 	service := instance.NewService(instance.NewStore(db), cipher)
 	targets := poller.TargetSourceFunc(func(ctx context.Context) ([]poller.Target, error) {
 		views, err := service.List(ctx)
@@ -91,6 +103,7 @@ func run() int {
 		Version:   version,
 		StaticDir: cfg.StaticDir,
 		Register: func(mux *http.ServeMux) {
+			authHandler.Register(mux)
 			instanceHandler.RegisterMutations(mux)
 			queryHandler.Register(mux)
 		},
@@ -105,6 +118,7 @@ func run() int {
 		httpx.Recover(stdLogger),
 		httpx.CORS(cfg.CORSOrigins),
 		httpx.Logging(stdLogger),
+		authHandler.Middleware,
 	)
 	server := &http.Server{
 		Addr:              cfg.Addr,
@@ -132,6 +146,7 @@ func run() int {
 			"version", version,
 			"data_dir", cfg.DataDir,
 			"poll_interval", cfg.PollInterval.String(),
+			"demo_mode", cfg.DemoMode,
 		)
 		serverErr <- server.ListenAndServe()
 	}()

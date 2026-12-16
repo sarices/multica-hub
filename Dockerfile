@@ -20,7 +20,9 @@ RUN CGO_ENABLED=0 GOOS=linux GOPROXY="$GOPROXY" go build -trimpath \
     -o /out/multica-hub ./cmd/server
 
 FROM alpine:3.20 AS runtime
-RUN apk add --no-cache ca-certificates tzdata \
+ARG ALPINE_MIRROR=https://mirrors.aliyun.com
+RUN sed -i "s|https://dl-cdn.alpinelinux.org|${ALPINE_MIRROR}|g" /etc/apk/repositories \
+    && apk add --no-cache ca-certificates tzdata \
     && addgroup -S -g 10001 hub \
     && adduser -S -D -H -u 10001 -G hub hub
 WORKDIR /app

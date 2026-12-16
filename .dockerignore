@@ -1,0 +1,15 @@
+.git
+.gitignore
+.dockerignore
+.DS_Store
+.env
+.env.*
+.multica
+.agent_context
+.spec-workflow
+AGENTS.md
+**/node_modules
+**/dist
+bin
+coverage
+*.log

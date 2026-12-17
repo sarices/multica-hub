@@ -26,7 +26,9 @@ export function LoginPage({ onSuccess }: LoginPageProps) {
       const status = await login(token.trim())
       onSuccess(status)
     } catch (err) {
-      if (err instanceof ApiError && (err.status === 401 || err.code === 'invalid_token')) {
+      if (err instanceof ApiError && err.code === 'login_locked') {
+        setError(err.message)
+      } else if (err instanceof ApiError && (err.status === 401 || err.code === 'invalid_token')) {
         setError(INVALID_TOKEN_MESSAGE)
       } else if (err instanceof Error && err.message) {
         setError(`登录失败：${err.message}`)

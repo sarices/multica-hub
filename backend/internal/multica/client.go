@@ -72,7 +72,65 @@ type HTTPError struct {
 	Code       string
 	Message    string
 	RetryAfter time.Duration
+	// ReasonCode is the top-level reason_code returned by some endpoints
+	// (notably the autopilot trigger quota rejection), where the body has no
+	// standard error envelope.
+	ReasonCode string
+	// Quota carries the parsed top-level quota rejection payload, when present.
+	Quota *QuotaExceeded
+	// RouteNotFound is true when the upstream answered 404 with a non-JSON
+	// body (chi's plain-text "404 page not found"), which means the route is
+	// absent rather than the requested resource.
+	RouteNotFound bool
 }
+
+// QuotaExceeded is the top-level JSON body returned by POST
+// /api/autopilots/{id}/trigger when the autopilot quota is exhausted.
+type QuotaExceeded struct {
+	ReasonCode string `json:"reason_code"`
+	Used       int64  `json:"used"`
+	Reserved   int64  `json:"reserved"`
+	Limit      int64  `json:"limit"`
+	ResetAt    string `json:"reset_at"`
+}
+
+// TransportError describes a write request that failed before a complete HTTP
+// response was received. The request may or may not have reached the upstream
+// server, so callers must treat the outcome as unknown.
+type TransportError struct {
+	Method     string
+	Path       string
+	StatusCode int
+	Err        error
+}
+
+// Error implements error without exposing request headers or credentials.
+func (e *TransportError) Error() string {
+	if e.StatusCode > 0 {
+		return fmt.Sprintf("multica: %s %s: read response after HTTP %d: %v", e.Method, e.Path, e.StatusCode, e.Err)
+	}
+	return fmt.Sprintf("multica: %s %s: %v", e.Method, e.Path, e.Err)
+}
+
+// Unwrap exposes the underlying error for errors.Is / errors.As.
+func (e *TransportError) Unwrap() error { return e.Err }
+
+// DecodeError describes a 2xx write response whose body could not be decoded.
+// The upstream accepted the request, but the response shape was unexpected.
+type DecodeError struct {
+	Method     string
+	Path       string
+	StatusCode int
+	Err        error
+}
+
+// Error implements error.
+func (e *DecodeError) Error() string {
+	return fmt.Sprintf("multica: %s %s: decode response (HTTP %d): %v", e.Method, e.Path, e.StatusCode, e.Err)
+}
+
+// Unwrap exposes the underlying error for errors.Is / errors.As.
+func (e *DecodeError) Unwrap() error { return e.Err }
 
 // Error implements error. It never includes request headers or the PAT.
 func (e *HTTPError) Error() string {
@@ -421,6 +479,29 @@ func newHTTPError(status int, method, path string, header http.Header, body []by
 				e.Message = envelope.Message
 			}
 		}
+		var topLevel struct {
+			ReasonCode string `json:"reason_code"`
+		}
+		if json.Unmarshal(body, &topLevel) == nil && topLevel.ReasonCode != "" {
+			e.ReasonCode = topLevel.ReasonCode
+			if e.Code == "" {
+				e.Code = topLevel.ReasonCode
+			}
+			var quota QuotaExceeded
+			if json.Unmarshal(body, &quota) == nil {
+				e.Quota = &quota
+			}
+			if e.Message == "" {
+				if e.ReasonCode == "quota_exceeded" {
+					e.Message = "autopilot quota exceeded"
+				} else {
+					e.Message = "rate limited"
+				}
+			}
+		}
+		if e.Message == "" && status == http.StatusNotFound && !looksLikeJSONObject(trimmed) {
+			e.RouteNotFound = true
+		}
 		if e.Message == "" {
 			e.Message = truncateMessage(trimmed)
 		}
@@ -429,6 +510,10 @@ func newHTTPError(status int, method, path string, header http.Header, body []by
 		e.Message = http.StatusText(status)
 	}
 	return e
+}
+
+func looksLikeJSONObject(trimmed string) bool {
+	return strings.HasPrefix(trimmed, "{") && json.Valid([]byte(trimmed))
 }
 
 func parseRetryAfter(value string) time.Duration {

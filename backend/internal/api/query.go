@@ -318,6 +318,46 @@ func filterInstances(all []InstanceSummary, query listQuery) []InstanceSummary {
 	return out
 }
 
+func filterWorkspaces(all []Workspace, query listQuery) []Workspace {
+	out := make([]Workspace, 0, len(all))
+	for _, item := range all {
+		if !containsValue(query.instanceIDs, item.InstanceID) {
+			continue
+		}
+		if !containsValue(query.workspaceIDs, item.ID) {
+			continue
+		}
+		if !matchSearch(query.search,
+			item.Name, item.Slug, item.Description, item.IssuePrefix,
+			item.ID, item.InstanceName,
+		) {
+			continue
+		}
+		out = append(out, item)
+	}
+	return out
+}
+
+func filterMembers(all []Member, query listQuery) []Member {
+	out := make([]Member, 0, len(all))
+	for _, item := range all {
+		if !containsValue(query.instanceIDs, item.InstanceID) {
+			continue
+		}
+		if !containsValue(query.workspaceIDs, item.WorkspaceID) {
+			continue
+		}
+		if !matchSearch(query.search,
+			item.Name, item.Email, item.Role, item.UserID, item.ID,
+			item.WorkspaceName, item.InstanceName,
+		) {
+			continue
+		}
+		out = append(out, item)
+	}
+	return out
+}
+
 func filterAnomalies(all []poller.Anomaly, query listQuery) []poller.Anomaly {
 	out := make([]poller.Anomaly, 0, len(all))
 	for _, item := range all {

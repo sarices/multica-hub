@@ -2,7 +2,7 @@
 
 面向自建 Multica 实例的独立多实例管理后台。仓库采用 `backend/` + `web/` 的 monorepo 结构：后端使用 Go，前端使用 React + Vite。
 
-当前后端提供健康检查、实例注册表、60 秒轮询缓存（含异常检测）、只读的仪表盘查询 API（总览 / 实例 / 任务 / autopilot 运行 / 运行时等）以及 token 登录认证（可用 `HUB_DEMO_MODE=true` 切回免登录的 demo 模式）。对受管 Multica 实例只发起读取操作，不提供任何写回接口；非 demo 模式请使用强 token 并优先通过 HTTPS 访问。
+当前后端提供健康检查、实例注册表、60 秒轮询缓存（含异常检测）、只读的仪表盘查询 API（总览 / 实例 / 任务 / autopilot 运行 / 运行时等）、token 登录认证，以及 M3 管理写操作代理与审计日志（删工作区 / 移除成员 / 改角色 / 重触发 autopilot，仅非 demo 模式可用）。非 demo 模式请使用强 token 并优先通过 HTTPS 访问。
 
 ## 目录结构
 
@@ -20,7 +20,8 @@
 │       ├── httpx/           中间件与 JSON 错误响应
 │       ├── hub/             版本门控与快照抓取适配
 │       ├── instance/        实例注册表 CRUD
-│       ├── multica/         只读 Multica 上游客户端
+│       ├── management/      管理写操作代理与审计日志（M3）
+│       ├── multica/         Multica 上游客户端（查询只读 + M3 写方法）
 │       └── poller/          实例轮询、异常检测与 SQLite 持久化
 │       └── version/         Multica schema 版本检测
 ├── web/                     React + Vite + TypeScript 前端
@@ -139,7 +140,7 @@ Compose 以只读根文件系统（`/data` 卷可写）、`no-new-privileges` �
 - 前端源码不会上传到 atelier：`deploy/deploy-to-atelier.sh` 用 `rsync` 同步仓库时只带 `web/dist/`，并把 atelier 上遗留的前端源码目录清理掉，部署前校验远端 `web/` 下只有 `dist`。
 - 后端仍在 atelier 上构建：同步会用 `deploy/atelier/docker-compose.yml` 更新 `/data/docker/multica-hub/docker-compose.yml`，以 `VERSION=<commit SHA>` 使用 `deploy/atelier/Dockerfile` 执行 `docker compose build`（仅编译 Go 后端并复制 Runner 产出的 `web/dist`）和 `docker compose up -d --remove-orphans`，重建并重启 `multica-hub` 容器。
 - 部署不会覆盖 atelier 上已有的 `/data/docker/multica-hub/.env` 和 `/data/docker/multica-hub/data/`；脚本会校验部署前后 `.env` 的 SHA-256 保持一致。
-- 部署完成前在 atelier 本机做健康检查（最多等待 90 秒）：`GET http://100.79.24.69:3100/api/health` 返回 `status=ok` 且 `version` 等于本次提交 SHA、`GET /api/overview` 返回 200、`GET /` 返回 200。任一检查失败时 Action 明确报错并输出 `docker compose ps` 与最近 100 行容器日志。
+- 部署完成前在 atelier 本机做健康检查（最多等待 90 秒）：`GET http://100.79.24.69:3100/api/health` 返回 `status=ok` 且 `version` 等于本次提交 SHA、`GET /api/overview` 返回 200（demo 模式）或 401（非 demo 模式未登录，代表认证中间件已生效）、`GET /` 返回 200。任一检查失败时 Action 明确报错并输出 `docker compose ps` 与最近 100 行容器日志。
 - atelier 上 Hub 是单容器（后端 API 与前端静态资源同进程），监听 Tailscale IP `100.79.24.69:3100`；同机 demo 实例的后端 8080 / 前端 3000 属于 demo 自己的 compose 栈，不在本次部署的健康检查范围内。
 - SSH 主机公钥固定在同仓库的 `.github/atelier_known_hosts`，工作流不使用 `ssh-keyscan`（避免触发 atelier 的 fail2ban）。
 
@@ -191,7 +192,7 @@ gh workflow run deploy-atelier.yml -R sarices/multica-hub --ref main
 | `HUB_ENCRYPTION_KEY_FILE` | `<HUB_DATA_DIR>/master.key` | master key 文件路径；为空时首次启动自动生成 `0600` 文件 |
 | `HUB_CORS_ORIGINS` | `*` | 允许的跨域来源，逗号分隔或 `*` |
 | `HUB_STATIC_DIR` | 空 | 前端构建产物目录；为空时仅提供 API |
-| `HUB_DEMO_MODE` | `false` | `true` 时跳过登录（demo 模式）；`false` 时除 `/api/health` 与 `/api/auth/login` 外的 `/api/*` 都需要登录 |
+| `HUB_DEMO_MODE` | `false` | `true` 时跳过登录（demo 模式，且 M3 写接口固定返回 403）；`false` 时除 `/api/health` 与 `/api/auth/login` 外的 `/api/*` 都需要登录 |
 | `HUB_AUTH_TOKEN` | 空 | 登录 token；为空时首次启动自动生成 32 字节随机 token，保存到 `<HUB_DATA_DIR>/auth-token`（0600）并在日志中打印一次 |
 | `HUB_POLL_INTERVAL` | `60s` | 仪表盘快照轮询间隔（正 Go duration） |
 | `HUB_REQUEST_TIMEOUT` | `15s` | 上游 Multica API / 数据库请求超时（正 Go duration） |
@@ -267,13 +268,15 @@ Hub 自身管理多个自建 Multica 实例，写操作只作用于 Hub 的实�
 
 ### 只读仪表盘查询 API
 
-所有仪表盘数据来自轮询缓存（默认每 60 秒刷新），对上游 Multica 只发起 GET 读取；任务、autopilot、运行时、agent 均无写接口。
+所有仪表盘数据来自轮询缓存（默认每 60 秒刷新），该查询 API 自身对上游 Multica 只发起 GET 读取；唯一的写入口是下方的 M3 管理写操作代理（不含任务、运行时、agent 写接口）。
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
 | `GET` | `/api/overview` | KPI、任务状态分布、异常分布、最近任务、按实例汇总 |
 | `GET` | `/api/instances` | 实例列表，附加 `status` / `counts` / 版本门控与同步时间 |
 | `GET` | `/api/instances/{id}` | 单个实例摘要 |
+| `GET` | `/api/workspaces` | 跨实例工作区列表（含所属实例与成员数） |
+| `GET` | `/api/members` | 跨实例工作区成员列表（成员行 `id`、`user_id`、角色、名称、邮箱） |
 | `GET` | `/api/tasks` | 跨实例任务列表，支持筛选、facets 与分页 |
 | `GET` | `/api/issues` | `/api/tasks` 的别名 |
 | `GET` | `/api/autopilots` | autopilot 定义与最近运行摘要 |
@@ -288,6 +291,23 @@ Hub 自身管理多个自建 Multica 实例，写操作只作用于 Hub 的实�
 通用查询参数：`limit`（默认任务/运行 50、其余 200，上限 500）、`offset`、`instance_id(s)`、`workspace_id(s)`、`q`，以及按资源的 `status(es)`、`priority(ies)`、`assignee_type(s)`、`autopilot_id(s)`、`provider(s)`、`type(s)`、`severity(ies)`、`subject_type(s)`。无效 `limit` / `offset` 返回 `400 invalid_query` 与 `error.fields`。
 
 列表响应统一包含 `refreshed_at`、`total`、`limit`、`offset` 与资源数组（空数组为 `[]`），任务列表额外返回 `facets`（`by_instance` / `by_status` / `by_priority`）。
+
+`GET /api/workspaces` 字段：`id`、`instance_id`、`instance_name`、`name`、`slug`、`description`、`issue_prefix`、`member_count`、`created_at`、`updated_at`。`GET /api/members` 字段：`id`（成员行 `id`，写操作用作 `memberId`，不是 `user_id`）、`user_id`、`role`、`name`、`email`、`workspace_id`、`workspace_name`、`instance_id`、`instance_name`、`created_at`。两者均来自轮询快照；`instance_id` / `workspace_id` 过滤、`q` 搜索、分页与快照缺失（不支持实例、未完成首次轮询）时的空数组语义与其他只读列表一致。字段契约详见 `backend/README.md`。
+
+### 管理写操作代理与审计日志（M3）
+
+仅 `HUB_DEMO_MODE=false` 且已登录时可写；demo 模式下四类写接口硬拒绝 `403 management_disabled_in_demo_mode`。写操作经各受管实例 REST API 执行（owner PAT 服务端解密），不直接写 Multica 数据库；所有尝试先写 Hub 的 `pending` 审计行，完成后更新为 `success | failed | unknown`（客户端断连/超时/连接中断为 `unknown`，提示刷新确认后再重试），启动时遗留 `pending` 自动标记 `unknown`。写请求不自动重试；成功后会触发一次即时快照刷新。
+
+| 方法 | 路径 | 请求体 / 头 | 成功响应 |
+| --- | --- | --- | --- |
+| `DELETE` | `/api/instances/{instanceID}/workspaces/{workspaceID}` | `{"confirm":{"action":"delete_workspace","workspace_id":"<workspaceID>"}}` | `204` |
+| `DELETE` | `/api/instances/{instanceID}/workspaces/{workspaceID}/members/{memberID}` | `{"confirm":{"action":"remove_member","workspace_id":"…","member_id":"…"}}` | `204` |
+| `PATCH` | `/api/instances/{instanceID}/workspaces/{workspaceID}/members/{memberID}` | `{"role":"owner\|admin\|member","confirm":{"action":"change_role","workspace_id":"…","member_id":"…","role":"…"}}` | `200 {"request_id","member"}` |
+| `POST` | `/api/instances/{instanceID}/workspaces/{workspaceID}/autopilots/{autopilotID}/trigger` | 可选头 `Idempotency-Key`（≤255 字符，缺省生成） | `200 {"request_id","idempotency_key","run"}` |
+
+- 所有写响应带 `X-Request-ID` 头；缺省/不匹配的 `confirm` 返回 `422 confirmation_failed` 且不调用上游；`memberID` 为成员行 `id`（非 `user_id`）；`role` 仅放行 `owner|admin|member`。
+- `GET /api/audit-logs` 查询审计日志（`action`/`instance_id`/`workspace_id`/`outcome`/`request_id`/`limit`/`offset`，倒序分页）；审计表只允许追加与 `pending→终态` 更新，SQLite 触发器禁止删除和修改终态。
+- 上游 `400/401/403/404/409/429/503/5xx/超时` 均映射为稳定 Hub 错误码（如 `upstream_invalid_request`、`upstream_unauthorized`、`upstream_forbidden`、`member_not_found`、`workspace_subscription_active`、`workspace_delete_qoder_pending`、`upstream_quota_exceeded`、`upstream_route_not_found`、`upstream_timeout` 等）；完整接口契约与错误码见 `backend/README.md`。
 
 ## 常用命令
 
@@ -308,13 +328,13 @@ cd backend && go test -race ./...
 cd web && npm run typecheck && npm run build
 ```
 
-后端测试覆盖实例注册表与凭据加密、版本门控、轮询与异常检测、只读查询 API 聚合/筛选/分页/脱敏，以及配置加载、健康检查、JSON 404、静态文件缓存策略、SPA 回退、路径穿越防护与错误方法拒绝。
+后端测试覆盖实例注册表与凭据加密、版本门控、轮询与异常检测、只读查询 API 聚合/筛选/分页/脱敏、M3 管理写代理与审计日志（写请求不重试、上游错误体解析与映射、二次确认、demo 模式拒绝、登录校验、审计不可变/分页过滤、超时与断连 unknown 态、幂等键并发去重、敏感信息不落库/不出响应），以及配置加载、健康检查、JSON 404、静态文件缓存策略、SPA 回退、路径穿越防护与错误方法拒绝。
 
 ## 部署注意事项
 
 - Hub 需要持久化卷保存 SQLite 数据库与 master key（Compose 默认 `/data` + `hub-data` 卷）；`HUB_ENCRYPTION_KEY` 未显式配置时会自动生成 `master.key`，请与数据库一同备份。
-- 对受管 Multica 实例只做只读 GET 查询与 schema 版本检测，不写回任何业务数据；版本不支持的实例不会进入聚合结果。
+- 对受管 Multica 实例的业务写操作仅限 M3 管理代理四类接口（非 demo 模式 + 登录 + 后端二次确认）；查询与 schema 版本检测保持只读，版本不支持的实例不会进入聚合结果。
 - 若显式配置 `HUB_ENCRYPTION_KEY`，部署时保持稳定；更换密钥会导致已存凭据无法解密。
 - 前端为 SPA，后端对非 `/api/*` 的 GET/HEAD 请求回退到 `index.html`；缺失的静态资源直接返回 404。
 - 健康检查使用 `/api/health`，Compose 默认每 15 秒检查一次。
-- atelier 部署配置（`deploy/atelier/docker-compose.yml`）默认设置 `HUB_DEMO_MODE: "true"`，保持免登录访问；如需启用登录，可在 compose 中改为 `false` 并配置 `HUB_AUTH_TOKEN`（或依赖自动生成的 token 文件）。
+- atelier 部署配置（`deploy/atelier/docker-compose.yml`）现已设置 `HUB_DEMO_MODE: "false"`（M3 写接口在 demo 模式下会被 403 拒绝）；部署前请在 atelier 的 `/data/docker/multica-hub/.env` 配置 `HUB_AUTH_TOKEN`（或读取 `<HUB_DATA_DIR>/auth-token` 中自动生成的 token）以登录。

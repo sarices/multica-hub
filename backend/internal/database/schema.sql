@@ -15,3 +15,52 @@ CREATE TABLE IF NOT EXISTS instances (
 );
 
 CREATE INDEX IF NOT EXISTS idx_instances_name ON instances (name);
+
+CREATE TABLE IF NOT EXISTS audit_log (
+    id              TEXT PRIMARY KEY,
+    request_id      TEXT NOT NULL UNIQUE,
+    action          TEXT NOT NULL,
+    outcome         TEXT NOT NULL CHECK (outcome IN ('pending', 'success', 'failed', 'unknown')),
+    operator        TEXT NOT NULL,
+    client_ip       TEXT NOT NULL DEFAULT '',
+    user_agent      TEXT NOT NULL DEFAULT '',
+    instance_id     TEXT NOT NULL DEFAULT '',
+    instance_name   TEXT NOT NULL DEFAULT '',
+    workspace_id    TEXT NOT NULL DEFAULT '',
+    target_type     TEXT NOT NULL DEFAULT '',
+    target_id       TEXT NOT NULL DEFAULT '',
+    target_name     TEXT NOT NULL DEFAULT '',
+    role            TEXT NOT NULL DEFAULT '',
+    idempotency_key TEXT NOT NULL DEFAULT '',
+    hub_status_code INTEGER NOT NULL DEFAULT 0,
+    upstream_status INTEGER NOT NULL DEFAULT 0,
+    upstream_code   TEXT NOT NULL DEFAULT '',
+    error_code      TEXT NOT NULL DEFAULT '',
+    error_summary   TEXT NOT NULL DEFAULT '',
+    started_at      TEXT NOT NULL,
+    finished_at     TEXT NOT NULL DEFAULT ''
+);
+
+CREATE INDEX IF NOT EXISTS idx_audit_log_started_at
+    ON audit_log (started_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_audit_log_instance_id
+    ON audit_log (instance_id, started_at DESC);
+CREATE INDEX IF NOT EXISTS idx_audit_log_action
+    ON audit_log (action, started_at DESC);
+CREATE INDEX IF NOT EXISTS idx_audit_log_outcome
+    ON audit_log (outcome, started_at DESC);
+CREATE INDEX IF NOT EXISTS idx_audit_log_workspace_id
+    ON audit_log (workspace_id, started_at DESC);
+
+CREATE TRIGGER IF NOT EXISTS trg_audit_log_no_delete
+BEFORE DELETE ON audit_log
+BEGIN
+    SELECT RAISE(ABORT, 'audit_log is append-only');
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_audit_log_no_update_terminal
+BEFORE UPDATE ON audit_log
+WHEN OLD.outcome <> 'pending' OR NEW.outcome = 'pending'
+BEGIN
+    SELECT RAISE(ABORT, 'audit_log only allows pending to terminal updates');
+END;

@@ -144,8 +144,8 @@ func newTestEnv(t *testing.T, opts Options) *testEnv {
 
 	alphaSnapshot := &poller.Snapshot{
 		Workspaces: []poller.Workspace{
-			{ID: "ws-1", Name: "Core"},
-			{ID: "ws-2", Name: "Ops"},
+			{ID: "ws-1", Name: "Core", Slug: "core-team", Description: "Core workspace", IssuePrefix: "CORE"},
+			{ID: "ws-2", Name: "Ops", Slug: "ops"},
 		},
 		Members: []poller.Member{
 			{ID: "m-1", WorkspaceID: "ws-1", UserID: "user-1", Role: "owner", Name: "Alice"},
@@ -551,6 +551,137 @@ func TestInstancesQueries(t *testing.T) {
 		t.Fatalf("missing status = %d, want 404", missing.Code)
 	}
 	assertErrorCode(t, missing, "instance_not_found")
+}
+
+func TestWorkspaceAndMemberEndpoints(t *testing.T) {
+	env := newTestEnv(t, Options{})
+
+	rec := env.get(t, "/api/workspaces")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("workspaces status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	assertNoSecretKeys(t, rec.Body.Bytes())
+	all := decodeJSON[WorkspacesResponse](t, rec)
+	if all.Total != 2 || len(all.Workspaces) != 2 || all.Limit != defaultSmallLimit || all.Offset != 0 {
+		t.Fatalf("workspaces response = total %d len %d limit %d offset %d", all.Total, len(all.Workspaces), all.Limit, all.Offset)
+	}
+	if all.RefreshedAt.IsZero() {
+		t.Fatalf("workspaces refreshed_at is zero")
+	}
+	core := all.Workspaces[0]
+	if core.ID != "ws-1" || core.Name != "Core" || core.Slug != "core-team" ||
+		core.Description != "Core workspace" || core.IssuePrefix != "CORE" ||
+		core.InstanceID != "inst-alpha" || core.InstanceName != "Alpha" || core.MemberCount != 2 {
+		t.Fatalf("workspace ws-1 = %+v", core)
+	}
+	ops := all.Workspaces[1]
+	if ops.ID != "ws-2" || ops.Name != "Ops" || ops.Slug != "ops" ||
+		ops.InstanceID != "inst-alpha" || ops.InstanceName != "Alpha" || ops.MemberCount != 0 {
+		t.Fatalf("workspace ws-2 = %+v", ops)
+	}
+	for _, item := range all.Workspaces {
+		if item.ID == "b-ws" {
+			t.Fatalf("workspace from unsupported instance leaked: %+v", item)
+		}
+	}
+
+	byInstance := decodeJSON[WorkspacesResponse](t, env.get(t, "/api/workspaces?instance_id=inst-alpha"))
+	if byInstance.Total != 2 || len(byInstance.Workspaces) != 2 {
+		t.Fatalf("workspaces instance_id=inst-alpha = %+v", byInstance)
+	}
+	byWorkspace := decodeJSON[WorkspacesResponse](t, env.get(t, "/api/workspaces?workspace_id=ws-2"))
+	if byWorkspace.Total != 1 || len(byWorkspace.Workspaces) != 1 || byWorkspace.Workspaces[0].ID != "ws-2" {
+		t.Fatalf("workspaces workspace_id=ws-2 = %+v", byWorkspace)
+	}
+	bySlug := decodeJSON[WorkspacesResponse](t, env.get(t, "/api/workspaces?q=core-team"))
+	if bySlug.Total != 1 || bySlug.Workspaces[0].ID != "ws-1" {
+		t.Fatalf("workspaces q=core-team = %+v", bySlug)
+	}
+	for _, raw := range []string{
+		"/api/workspaces?instance_id=inst-gamma",
+		"/api/workspaces?instance_id=inst-delta",
+		"/api/workspaces?instance_id=inst-beta",
+		"/api/workspaces?instance_id=nonexistent",
+	} {
+		empty := decodeJSON[WorkspacesResponse](t, env.get(t, raw))
+		if empty.Total != 0 || len(empty.Workspaces) != 0 || empty.Workspaces == nil {
+			t.Fatalf("%s = %+v, want empty non-nil workspaces", raw, empty)
+		}
+	}
+	wsPage := decodeJSON[WorkspacesResponse](t, env.get(t, "/api/workspaces?limit=1&offset=1"))
+	if wsPage.Total != 2 || len(wsPage.Workspaces) != 1 || wsPage.Limit != 1 || wsPage.Offset != 1 || wsPage.Workspaces[0].ID != "ws-2" {
+		t.Fatalf("workspaces pagination = %+v", wsPage)
+	}
+	wsBad := env.get(t, "/api/workspaces?limit=abc")
+	if wsBad.Code != http.StatusBadRequest {
+		t.Fatalf("workspaces invalid limit status = %d, want 400", wsBad.Code)
+	}
+	assertQueryError(t, wsBad, "limit")
+
+	membersRec := env.get(t, "/api/members")
+	if membersRec.Code != http.StatusOK {
+		t.Fatalf("members status = %d, body = %s", membersRec.Code, membersRec.Body.String())
+	}
+	assertNoSecretKeys(t, membersRec.Body.Bytes())
+	members := decodeJSON[MembersResponse](t, membersRec)
+	if members.Total != 2 || len(members.Members) != 2 || members.Limit != defaultSmallLimit || members.Offset != 0 {
+		t.Fatalf("members response = total %d len %d limit %d offset %d", members.Total, len(members.Members), members.Limit, members.Offset)
+	}
+	alice := members.Members[0]
+	if alice.ID != "m-1" || alice.UserID != "user-1" || alice.Role != "owner" || alice.Name != "Alice" ||
+		alice.WorkspaceID != "ws-1" || alice.WorkspaceName != "Core" ||
+		alice.InstanceID != "inst-alpha" || alice.InstanceName != "Alpha" {
+		t.Fatalf("member m-1 = %+v", alice)
+	}
+	if alice.ID == alice.UserID {
+		t.Fatalf("member id must be the member row id, not user_id: %+v", alice)
+	}
+	bob := members.Members[1]
+	if bob.ID != "m-2" || bob.UserID != "user-2" || bob.Role != "member" || bob.Email != "bob@example.com" ||
+		bob.WorkspaceID != "ws-1" || bob.WorkspaceName != "Core" {
+		t.Fatalf("member m-2 = %+v", bob)
+	}
+
+	byMemberInstance := decodeJSON[MembersResponse](t, env.get(t, "/api/members?instance_id=inst-alpha"))
+	if byMemberInstance.Total != 2 || len(byMemberInstance.Members) != 2 {
+		t.Fatalf("members instance_id=inst-alpha = %+v", byMemberInstance)
+	}
+	byWorkspaceFilter := decodeJSON[MembersResponse](t, env.get(t, "/api/members?instance_id=inst-alpha&workspace_id=ws-1"))
+	if byWorkspaceFilter.Total != 2 || len(byWorkspaceFilter.Members) != 2 {
+		t.Fatalf("members workspace_id=ws-1 = %+v", byWorkspaceFilter)
+	}
+	noMembers := decodeJSON[MembersResponse](t, env.get(t, "/api/members?workspace_id=ws-2"))
+	if noMembers.Total != 0 || len(noMembers.Members) != 0 || noMembers.Members == nil {
+		t.Fatalf("members workspace_id=ws-2 = %+v, want empty non-nil members", noMembers)
+	}
+	bySearch := decodeJSON[MembersResponse](t, env.get(t, "/api/members?q=bob"))
+	if bySearch.Total != 1 || bySearch.Members[0].ID != "m-2" {
+		t.Fatalf("members q=bob = %+v", bySearch)
+	}
+	byRole := decodeJSON[MembersResponse](t, env.get(t, "/api/members?q=owner"))
+	if byRole.Total != 1 || byRole.Members[0].ID != "m-1" {
+		t.Fatalf("members q=owner = %+v", byRole)
+	}
+	for _, raw := range []string{
+		"/api/members?instance_id=inst-gamma",
+		"/api/members?instance_id=inst-delta",
+		"/api/members?instance_id=inst-beta",
+		"/api/members?instance_id=nonexistent",
+	} {
+		empty := decodeJSON[MembersResponse](t, env.get(t, raw))
+		if empty.Total != 0 || len(empty.Members) != 0 || empty.Members == nil {
+			t.Fatalf("%s = %+v, want empty non-nil members", raw, empty)
+		}
+	}
+	memberPage := decodeJSON[MembersResponse](t, env.get(t, "/api/members?limit=1&offset=1"))
+	if memberPage.Total != 2 || len(memberPage.Members) != 1 || memberPage.Limit != 1 || memberPage.Offset != 1 || memberPage.Members[0].ID != "m-2" {
+		t.Fatalf("members pagination = %+v", memberPage)
+	}
+	memberBad := env.get(t, "/api/members?offset=-1")
+	if memberBad.Code != http.StatusBadRequest {
+		t.Fatalf("members invalid offset status = %d, want 400", memberBad.Code)
+	}
+	assertQueryError(t, memberBad, "offset")
 }
 
 func TestTasksQueriesFiltersFacetsAndPagination(t *testing.T) {

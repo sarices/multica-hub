@@ -87,6 +87,9 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/instances", h.handleInstances)
 	mux.HandleFunc("GET /api/instances/{id}", h.handleInstance)
 
+	mux.HandleFunc("GET /api/workspaces", h.handleWorkspaces)
+	mux.HandleFunc("GET /api/members", h.handleMembers)
+
 	mux.HandleFunc("GET /api/tasks", h.handleIssues)
 	mux.HandleFunc("GET /api/issues", h.handleIssues)
 
@@ -141,6 +144,48 @@ func (h *Handler) handleInstance(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	httpx.WriteJSON(w, http.StatusOK, summary)
+}
+
+func (h *Handler) handleWorkspaces(w http.ResponseWriter, r *http.Request) {
+	query, err := parseListQuery(r, defaultSmallLimit)
+	if err != nil {
+		h.queryError(w, err)
+		return
+	}
+	ds, err := h.loadDataset(r.Context())
+	if err != nil {
+		h.internalError(w, err)
+		return
+	}
+	filtered := filterWorkspaces(ds.workspaces, query)
+	httpx.WriteJSON(w, http.StatusOK, WorkspacesResponse{
+		RefreshedAt: ds.refreshedAt,
+		Workspaces:  paginate(filtered, query.offset, query.limit),
+		Total:       len(filtered),
+		Limit:       query.limit,
+		Offset:      query.offset,
+	})
+}
+
+func (h *Handler) handleMembers(w http.ResponseWriter, r *http.Request) {
+	query, err := parseListQuery(r, defaultSmallLimit)
+	if err != nil {
+		h.queryError(w, err)
+		return
+	}
+	ds, err := h.loadDataset(r.Context())
+	if err != nil {
+		h.internalError(w, err)
+		return
+	}
+	filtered := filterMembers(ds.members, query)
+	httpx.WriteJSON(w, http.StatusOK, MembersResponse{
+		RefreshedAt: ds.refreshedAt,
+		Members:     paginate(filtered, query.offset, query.limit),
+		Total:       len(filtered),
+		Limit:       query.limit,
+		Offset:      query.offset,
+	})
 }
 
 func (h *Handler) handleIssues(w http.ResponseWriter, r *http.Request) {

@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/sarices/multica-hub/backend/internal/poller"
 )
@@ -38,12 +39,15 @@ type listQuery struct {
 	statuses      []string
 	priorities    []string
 	assigneeTypes []string
+	assigneeIDs   []string
 	autopilotIDs  []string
 	providers     []string
 	anomalyTypes  []string
 	severities    []string
 	subjectTypes  []string
 	search        string
+	from          time.Time
+	to            time.Time
 }
 
 func parseListQuery(r *http.Request, defaultLimit int) (listQuery, error) {
@@ -74,12 +78,30 @@ func parseListQuery(r *http.Request, defaultLimit int) (listQuery, error) {
 	out.statuses = lowerAll(multiParam(q, "status", "statuses"))
 	out.priorities = lowerAll(multiParam(q, "priority", "priorities"))
 	out.assigneeTypes = lowerAll(multiParam(q, "assignee_type", "assignee_types"))
+	out.assigneeIDs = multiParam(q, "assignee_id", "assignee_ids")
 	out.autopilotIDs = multiParam(q, "autopilot_id", "autopilot_ids")
 	out.providers = lowerAll(multiParam(q, "provider", "providers"))
 	out.anomalyTypes = lowerAll(multiParam(q, "type", "types"))
 	out.severities = lowerAll(multiParam(q, "severity", "severities"))
 	out.subjectTypes = lowerAll(multiParam(q, "subject_type", "subject_types"))
 	out.search = strings.ToLower(strings.TrimSpace(q.Get("q")))
+	if raw := strings.TrimSpace(q.Get("from")); raw != "" {
+		parsed, err := time.Parse(time.RFC3339Nano, raw)
+		if err != nil {
+			return out, newQueryError("from", "from must be an RFC3339 timestamp")
+		}
+		out.from = parsed
+	}
+	if raw := strings.TrimSpace(q.Get("to")); raw != "" {
+		parsed, err := time.Parse(time.RFC3339Nano, raw)
+		if err != nil {
+			return out, newQueryError("to", "to must be an RFC3339 timestamp")
+		}
+		out.to = parsed
+	}
+	if !out.from.IsZero() && !out.to.IsZero() && !out.from.Before(out.to) {
+		return out, newQueryError("to", "to must be after from")
+	}
 	return out, nil
 }
 
@@ -188,6 +210,9 @@ func filterIssues(all []Issue, query listQuery) (filtered []Issue, facets IssueF
 		if !containsLower(query.assigneeTypes, issue.AssigneeType) {
 			continue
 		}
+		if !containsValue(query.assigneeIDs, issue.AssigneeID) {
+			continue
+		}
 		if !matchSearch(query.search,
 			issue.Identifier, issue.Title, issue.Description,
 			issue.AssigneeName, issue.AssigneeID,
@@ -247,6 +272,9 @@ func filterRuns(all []AutopilotRun, query listQuery) []AutopilotRun {
 		if !containsLower(query.statuses, item.Status) {
 			continue
 		}
+		if !inTimeRange(runStartedAt(item), query.from, query.to) {
+			continue
+		}
 		if !matchSearch(query.search,
 			item.AutopilotName, item.AutopilotID, item.FailureReason,
 			item.ReasonCode, item.Status, item.Source, item.ID,
@@ -256,6 +284,29 @@ func filterRuns(all []AutopilotRun, query listQuery) []AutopilotRun {
 		out = append(out, item)
 	}
 	return out
+}
+
+func runStartedAt(run AutopilotRun) time.Time {
+	if !run.TriggeredAt.IsZero() {
+		return run.TriggeredAt
+	}
+	return run.CreatedAt
+}
+
+func inTimeRange(startedAt, from, to time.Time) bool {
+	if from.IsZero() && to.IsZero() {
+		return true
+	}
+	if startedAt.IsZero() {
+		return false
+	}
+	if !from.IsZero() && startedAt.Before(from) {
+		return false
+	}
+	if !to.IsZero() && !startedAt.Before(to) {
+		return false
+	}
+	return true
 }
 
 func filterRuntimes(all []Runtime, query listQuery) []Runtime {

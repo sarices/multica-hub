@@ -89,13 +89,16 @@ func (h *Handler) Register(mux *http.ServeMux) {
 
 	mux.HandleFunc("GET /api/workspaces", h.handleWorkspaces)
 	mux.HandleFunc("GET /api/members", h.handleMembers)
+	mux.HandleFunc("GET /api/search", h.handleSearch)
 
 	mux.HandleFunc("GET /api/tasks", h.handleIssues)
+	mux.HandleFunc("GET /api/tasks/export", h.handleExportIssues)
 	mux.HandleFunc("GET /api/issues", h.handleIssues)
 
 	mux.HandleFunc("GET /api/autopilots", h.handleAutopilots)
 	mux.HandleFunc("GET /api/autopilots/{id}/runs", h.handleAutopilotRuns)
 	mux.HandleFunc("GET /api/autopilot-runs", h.handleAutopilotRuns)
+	mux.HandleFunc("GET /api/autopilot-runs/export", h.handleExportAutopilotRuns)
 
 	mux.HandleFunc("GET /api/runtimes", h.handleRuntimes)
 	mux.HandleFunc("GET /api/agents", h.handleAgents)

@@ -32,6 +32,7 @@ import {
   type InstanceSummary,
 } from '../lib/api'
 import { formatDateTime, formatNumber } from '../lib/format'
+import { useRouter } from '../lib/router'
 import '../features/management/management.css'
 
 interface WorkspacesData {
@@ -44,7 +45,17 @@ interface WorkspacesPageProps {
   demoMode?: boolean
 }
 
+function workspaceRowElementId(
+  workspace: Pick<ManagedWorkspace, 'instance_id' | 'id'>,
+): string {
+  return `workspace-row-${workspace.instance_id}-${workspace.id}`
+}
+
 export function WorkspacesPage({ demoMode = false }: WorkspacesPageProps) {
+  const { searchParams, navigate } = useRouter()
+  const instanceParam = searchParams.get('instance_id')?.trim() ?? ''
+  const workspaceParam = searchParams.get('workspace_id')?.trim() ?? ''
+
   const fetcher = useCallback(async (signal: AbortSignal): Promise<WorkspacesData> => {
     const [instancesResponse, workspacesSnapshot] = await Promise.all([
       fetchInstances(signal),
@@ -70,18 +81,35 @@ export function WorkspacesPage({ demoMode = false }: WorkspacesPageProps) {
   })
 
   const [search, setSearch] = useState('')
-  const [instanceFilter, setInstanceFilter] = useState('all')
+  const [instanceFilter, setInstanceFilter] = useState(instanceParam || 'all')
+  const [highlightWorkspaceId, setHighlightWorkspaceId] = useState(workspaceParam)
   const [requestedPage, setRequestedPage] = useState(1)
   const [pageSize, setPageSize] = useState(MANAGEMENT_PAGE_SIZE)
   const [deletingWorkspace, setDeletingWorkspace] = useState<ManagedWorkspace | null>(null)
   const [notice, setNotice] = useState<ManagementNotice | null>(null)
   const verificationRef = useRef<AbortController | null>(null)
+  const appliedQueryRef = useRef('')
+  const appliedHighlightRef = useRef('')
+  const scrolledHighlightRef = useRef('')
 
   useEffect(() => {
     return () => {
       verificationRef.current?.abort()
     }
   }, [])
+
+  useEffect(() => {
+    const signature = `${instanceParam}|${workspaceParam}`
+    if (signature === appliedQueryRef.current) {
+      return
+    }
+    appliedQueryRef.current = signature
+    appliedHighlightRef.current = ''
+    scrolledHighlightRef.current = ''
+    setInstanceFilter(instanceParam || 'all')
+    setHighlightWorkspaceId(workspaceParam)
+    setRequestedPage(1)
+  }, [instanceParam, workspaceParam])
 
   const workspaces = useMemo(() => data?.workspaces ?? [], [data])
 
@@ -119,6 +147,55 @@ export function WorkspacesPage({ demoMode = false }: WorkspacesPageProps) {
     return filteredWorkspaces.slice(start, start + pageSize)
   }, [filteredWorkspaces, safePage, pageSize])
 
+  const highlightIndex = highlightWorkspaceId
+    ? filteredWorkspaces.findIndex(
+        (workspace) =>
+          workspace.id === highlightWorkspaceId &&
+          (!instanceParam || workspace.instance_id === instanceParam),
+      )
+    : -1
+
+  const highlightedRow =
+    highlightIndex >= 0
+      ? (pageRows.find(
+          (workspace) =>
+            workspace.id === highlightWorkspaceId &&
+            (!instanceParam || workspace.instance_id === instanceParam),
+        ) ?? null)
+      : null
+
+  useEffect(() => {
+    if (highlightIndex < 0) {
+      return
+    }
+    const key = `${instanceParam}:${highlightWorkspaceId}`
+    if (appliedHighlightRef.current === key) {
+      return
+    }
+    appliedHighlightRef.current = key
+    const targetPage = Math.floor(highlightIndex / pageSize) + 1
+    if (targetPage !== safePage) {
+      setRequestedPage(targetPage)
+    }
+  }, [highlightIndex, highlightWorkspaceId, instanceParam, pageSize, safePage])
+
+  useEffect(() => {
+    if (!highlightedRow) {
+      return
+    }
+    const key = `${highlightedRow.instance_id}:${highlightedRow.id}`
+    if (scrolledHighlightRef.current === key) {
+      return
+    }
+    scrolledHighlightRef.current = key
+    const row = document.getElementById(workspaceRowElementId(highlightedRow))
+    if (!row || typeof row.scrollIntoView !== 'function') {
+      return
+    }
+    const reduceMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+    row.scrollIntoView({ block: 'center', behavior: reduceMotion ? 'auto' : 'smooth' })
+  }, [highlightedRow])
+
   useEffect(() => {
     if (requestedPage > totalPages) {
       setRequestedPage(totalPages)
@@ -147,8 +224,14 @@ export function WorkspacesPage({ demoMode = false }: WorkspacesPageProps) {
   const handleClearFilters = useCallback(() => {
     setSearch('')
     setInstanceFilter('all')
+    setHighlightWorkspaceId('')
     setRequestedPage(1)
-  }, [])
+    appliedHighlightRef.current = ''
+    scrolledHighlightRef.current = ''
+    if (instanceParam || workspaceParam) {
+      navigate('/workspaces', { replace: true })
+    }
+  }, [instanceParam, navigate, workspaceParam])
 
   const handlePageSizeChange = useCallback((nextSize: number) => {
     setPageSize(nextSize)
@@ -422,6 +505,7 @@ export function WorkspacesPage({ demoMode = false }: WorkspacesPageProps) {
                         <WorkspaceRow
                           key={`${workspace.instance_id}:${workspace.id}`}
                           workspace={workspace}
+                          highlighted={highlightedRow === workspace}
                           demoMode={demoMode}
                           onDelete={() => setDeletingWorkspace(workspace)}
                         />
@@ -474,10 +558,12 @@ export function WorkspacesPage({ demoMode = false }: WorkspacesPageProps) {
 
 function WorkspaceRow({
   workspace,
+  highlighted,
   demoMode,
   onDelete,
 }: {
   workspace: ManagedWorkspace
+  highlighted: boolean
   demoMode: boolean
   onDelete: () => void
 }) {
@@ -488,16 +574,22 @@ function WorkspaceRow({
   const description = workspace.description?.trim() ?? ''
 
   return (
-    <tr>
+    <tr
+      id={workspaceRowElementId(workspace)}
+      className={highlighted ? 'mgmt-row-highlight' : undefined}
+    >
       <td>
         <div className="mgmt-entity-cell">
           <span className="mgmt-entity-icon" aria-hidden="true">
             <LayersIcon width="16" height="16" />
           </span>
           <div className="mgmt-entity-copy">
-            <span className="mgmt-entity-name" title={name}>
-              {name}
-            </span>
+            <div className="mgmt-entity-name-row">
+              <span className="mgmt-entity-name" title={name}>
+                {name}
+              </span>
+              {highlighted ? <span className="mgmt-locate-badge">已定位</span> : null}
+            </div>
             <code className="mgmt-entity-id" title={id}>
               {id}
             </code>

@@ -38,6 +38,7 @@ import { DEFAULT_REFRESH_SECONDS, useAutoRefresh } from '../hooks/useAutoRefresh
 import { PageHeader } from '../layout/PageHeader'
 import { fetchInstances, type InstanceSummary } from '../lib/api'
 import { formatDateTime, formatNumber } from '../lib/format'
+import { useRouter } from '../lib/router'
 import '../features/management/management.css'
 
 interface MembersData {
@@ -66,7 +67,18 @@ const ROLE_FILTER_LABELS: Record<string, string> = {
   guest: 'Guest',
 }
 
+function memberRowElementId(
+  member: Pick<ManagedMember, 'instance_id' | 'workspace_id' | 'id'>,
+): string {
+  return `member-row-${member.instance_id}-${member.workspace_id}-${member.id}`
+}
+
 export function MembersPage({ demoMode = false }: MembersPageProps) {
+  const { searchParams, navigate } = useRouter()
+  const instanceParam = searchParams.get('instance_id')?.trim() ?? ''
+  const workspaceParam = searchParams.get('workspace_id')?.trim() ?? ''
+  const memberParam = searchParams.get('member_id')?.trim() ?? ''
+
   const fetcher = useCallback(async (signal: AbortSignal): Promise<MembersData> => {
     const [instancesResponse, membersSnapshot] = await Promise.all([
       fetchInstances(signal),
@@ -92,21 +104,43 @@ export function MembersPage({ demoMode = false }: MembersPageProps) {
   })
 
   const [search, setSearch] = useState('')
-  const [instanceFilter, setInstanceFilter] = useState('all')
-  const [workspaceFilterKey, setWorkspaceFilterKey] = useState('all')
+  const [instanceFilter, setInstanceFilter] = useState(instanceParam || 'all')
+  const [workspaceFilterKey, setWorkspaceFilterKey] = useState(
+    instanceParam && workspaceParam ? `${instanceParam}:${workspaceParam}` : 'all',
+  )
   const [roleFilter, setRoleFilter] = useState('all')
+  const [highlightMemberId, setHighlightMemberId] = useState(memberParam)
   const [requestedPage, setRequestedPage] = useState(1)
   const [pageSize, setPageSize] = useState(MANAGEMENT_PAGE_SIZE)
   const [roleDialogMember, setRoleDialogMember] = useState<ManagedMember | null>(null)
   const [removeDialogMember, setRemoveDialogMember] = useState<ManagedMember | null>(null)
   const [notice, setNotice] = useState<ManagementNotice | null>(null)
   const verificationRef = useRef<AbortController | null>(null)
+  const appliedQueryRef = useRef('')
+  const appliedHighlightRef = useRef('')
+  const scrolledHighlightRef = useRef('')
 
   useEffect(() => {
     return () => {
       verificationRef.current?.abort()
     }
   }, [])
+
+  useEffect(() => {
+    const signature = `${instanceParam}|${workspaceParam}|${memberParam}`
+    if (signature === appliedQueryRef.current) {
+      return
+    }
+    appliedQueryRef.current = signature
+    appliedHighlightRef.current = ''
+    scrolledHighlightRef.current = ''
+    setInstanceFilter(instanceParam || 'all')
+    setWorkspaceFilterKey(
+      instanceParam && workspaceParam ? `${instanceParam}:${workspaceParam}` : 'all',
+    )
+    setHighlightMemberId(memberParam)
+    setRequestedPage(1)
+  }, [instanceParam, memberParam, workspaceParam])
 
   const members = useMemo(() => data?.members ?? [], [data])
 
@@ -160,6 +194,9 @@ export function MembersPage({ demoMode = false }: MembersPageProps) {
   }, [members])
 
   useEffect(() => {
+    if (!data) {
+      return
+    }
     if (workspaceFilterKey === 'all') {
       return
     }
@@ -167,7 +204,7 @@ export function MembersPage({ demoMode = false }: MembersPageProps) {
       setWorkspaceFilterKey('all')
       setRequestedPage(1)
     }
-  }, [workspaceFilterKey, workspaceOptions])
+  }, [data, workspaceFilterKey, workspaceOptions])
 
   const scopedMembers = useMemo(() => {
     return members.filter((member) => {
@@ -229,6 +266,57 @@ export function MembersPage({ demoMode = false }: MembersPageProps) {
     [filteredMembers, safePage, pageSize],
   )
 
+  const highlightIndex = highlightMemberId
+    ? filteredMembers.findIndex(
+        (member) =>
+          member.id === highlightMemberId &&
+          (!workspaceParam || member.workspace_id === workspaceParam) &&
+          (!instanceParam || member.instance_id === instanceParam),
+      )
+    : -1
+
+  const highlightedRow =
+    highlightIndex >= 0
+      ? (pageRows.find(
+          (member) =>
+            member.id === highlightMemberId &&
+            (!workspaceParam || member.workspace_id === workspaceParam) &&
+            (!instanceParam || member.instance_id === instanceParam),
+        ) ?? null)
+      : null
+
+  useEffect(() => {
+    if (highlightIndex < 0) {
+      return
+    }
+    const key = `${instanceParam}:${workspaceParam}:${highlightMemberId}`
+    if (appliedHighlightRef.current === key) {
+      return
+    }
+    appliedHighlightRef.current = key
+    const targetPage = Math.floor(highlightIndex / pageSize) + 1
+    if (targetPage !== safePage) {
+      setRequestedPage(targetPage)
+    }
+  }, [highlightIndex, highlightMemberId, instanceParam, pageSize, safePage, workspaceParam])
+
+  useEffect(() => {
+    if (!highlightedRow) {
+      return
+    }
+    const key = `${highlightedRow.instance_id}:${highlightedRow.workspace_id}:${highlightedRow.id}`
+    if (scrolledHighlightRef.current === key) {
+      return
+    }
+    scrolledHighlightRef.current = key
+    const row = document.getElementById(memberRowElementId(highlightedRow))
+    if (!row || typeof row.scrollIntoView !== 'function') {
+      return
+    }
+    const reduceMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+    row.scrollIntoView({ block: 'center', behavior: reduceMotion ? 'auto' : 'smooth' })
+  }, [highlightedRow])
+
   useEffect(() => {
     if (requestedPage > totalPages) {
       setRequestedPage(totalPages)
@@ -274,8 +362,14 @@ export function MembersPage({ demoMode = false }: MembersPageProps) {
     setInstanceFilter('all')
     setWorkspaceFilterKey('all')
     setRoleFilter('all')
+    setHighlightMemberId('')
     setRequestedPage(1)
-  }, [])
+    appliedHighlightRef.current = ''
+    scrolledHighlightRef.current = ''
+    if (instanceParam || workspaceParam || memberParam) {
+      navigate('/members', { replace: true })
+    }
+  }, [instanceParam, memberParam, navigate, workspaceParam])
 
   const handlePageSizeChange = useCallback((nextSize: number) => {
     setPageSize(nextSize)
@@ -717,6 +811,7 @@ export function MembersPage({ demoMode = false }: MembersPageProps) {
                         <MemberRow
                           key={`${member.instance_id}:${member.workspace_id}:${member.id}`}
                           member={member}
+                          highlighted={highlightedRow === member}
                           demoMode={demoMode}
                           onChangeRole={() => setRoleDialogMember(member)}
                           onRemove={() => setRemoveDialogMember(member)}
@@ -780,11 +875,13 @@ export function MembersPage({ demoMode = false }: MembersPageProps) {
 
 function MemberRow({
   member,
+  highlighted,
   demoMode,
   onChangeRole,
   onRemove,
 }: {
   member: ManagedMember
+  highlighted: boolean
   demoMode: boolean
   onChangeRole: () => void
   onRemove: () => void
@@ -798,7 +895,10 @@ function MemberRow({
   const disabledReason = demoMode ? 'Demo 模式不开放管理写操作' : undefined
 
   return (
-    <tr>
+    <tr
+      id={memberRowElementId(member)}
+      className={highlighted ? 'mgmt-row-highlight' : undefined}
+    >
       <td>
         <div className="mgmt-member-cell">
           <span
@@ -808,9 +908,12 @@ function MemberRow({
             {memberInitials(member)}
           </span>
           <div className="mgmt-member-copy">
-            <span className="mgmt-entity-name" title={name}>
-              {name}
-            </span>
+            <div className="mgmt-entity-name-row">
+              <span className="mgmt-entity-name" title={name}>
+                {name}
+              </span>
+              {highlighted ? <span className="mgmt-locate-badge">已定位</span> : null}
+            </div>
             <span className="mgmt-member-sub" title={email || userId}>
               {email || userId || '—'}
             </span>

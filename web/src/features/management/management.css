@@ -142,6 +142,38 @@
   min-width: 0;
 }
 
+.mgmt-entity-name-row {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  min-width: 0;
+}
+
+.mgmt-entity-name-row .mgmt-entity-name {
+  min-width: 0;
+}
+
+.mgmt-locate-badge {
+  flex: 0 0 auto;
+  padding: 1px 6px;
+  color: var(--indigo-strong);
+  font-size: 10.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  background: var(--indigo-soft);
+  border: 1px solid var(--indigo-border);
+  border-radius: 999px;
+}
+
+.mgmt-table tbody tr.mgmt-row-highlight,
+.mgmt-table tbody tr.mgmt-row-highlight:hover {
+  background: var(--indigo-soft);
+}
+
+.mgmt-table tbody tr.mgmt-row-highlight td:first-child {
+  box-shadow: inset 3px 0 0 var(--indigo);
+}
+
 .mgmt-entity-name {
   overflow: hidden;
   max-width: 260px;

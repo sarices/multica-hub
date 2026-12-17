@@ -12,11 +12,13 @@ import {
   MembersIcon,
   OverviewIcon,
   RuntimesIcon,
+  SearchIcon,
   TasksIcon,
 } from '../components/icons'
 
 const navItems = [
   { to: '/', label: '总览', icon: OverviewIcon, match: 'exact' as const },
+  { to: '/search', label: '搜索', icon: SearchIcon, match: 'prefix' as const },
   { to: '/instances', label: '实例', icon: InstancesIcon, match: 'prefix' as const },
   { to: '/workspaces', label: '工作区', icon: LayersIcon, match: 'prefix' as const },
   { to: '/members', label: '成员', icon: MembersIcon, match: 'prefix' as const },

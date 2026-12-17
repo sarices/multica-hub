@@ -12,6 +12,133 @@
   border-bottom: 1px solid var(--line);
 }
 
+.run-export-panel {
+  padding: 14px 16px;
+  margin-top: 14px;
+  background: var(--surface-soft);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
+
+.run-export-head {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+  justify-content: space-between;
+}
+
+.run-export-head h3 {
+  margin: 0;
+  font-size: 13.5px;
+  font-weight: 700;
+}
+
+.run-export-subtitle {
+  margin: 4px 0 0;
+  color: var(--muted);
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+
+.run-export-subtitle strong {
+  color: var(--ink-soft);
+  font-weight: 600;
+}
+
+.run-export-fields {
+  display: flex;
+  gap: 10px;
+  align-items: flex-end;
+  flex-wrap: wrap;
+  margin-top: 12px;
+}
+
+.run-export-field {
+  display: grid;
+  gap: 5px;
+  min-width: 190px;
+  color: var(--muted);
+  font-size: 11.5px;
+}
+
+.run-export-field-wide {
+  flex: 1 1 260px;
+  min-width: 240px;
+  max-width: 420px;
+}
+
+.run-export-field select,
+.run-export-field input {
+  width: 100%;
+  height: 36px;
+  padding: 0 9px;
+  color: var(--ink-soft);
+  font: inherit;
+  font-size: 12px;
+  background: var(--surface);
+  border: 1px solid var(--line-strong);
+  border-radius: 9px;
+}
+
+.run-export-field input[type='datetime-local'] {
+  color-scheme: light;
+}
+
+.run-export-field select:disabled,
+.run-export-field input:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+
+.run-export-btn {
+  height: 36px;
+  padding: 0 14px;
+  white-space: nowrap;
+}
+
+.run-export-hint {
+  margin: 10px 0 0;
+  color: var(--muted);
+  font-size: 11.5px;
+  line-height: 1.55;
+}
+
+.run-export-note {
+  margin: 8px 0 0;
+  color: var(--amber-strong);
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+
+.run-export-validation {
+  margin: 10px 0 0;
+}
+
+.run-export-validation-copy {
+  display: grid;
+  flex: 1;
+  gap: 4px;
+  min-width: 0;
+}
+
+.run-export-success {
+  margin: 10px 0 0;
+  line-height: 1.5;
+}
+
+.run-export-success code {
+  padding: 1px 5px;
+  font-family: 'SFMono-Regular', Consolas, 'Liberation Mono', monospace;
+  font-size: 11px;
+  background: rgba(255, 255, 255, 0.7);
+  border-radius: 4px;
+}
+
+.run-export-panel .export-error-alert {
+  margin: 10px 0 0;
+  background: #ffffff;
+}
+
 .run-filter-pill {
   display: inline-flex;
   gap: 7px;
@@ -350,6 +477,25 @@
 @media (max-width: 680px) {
   .runs-card {
     padding: 16px 14px 12px;
+  }
+
+  .run-export-panel {
+    padding: 12px;
+  }
+
+  .run-export-head {
+    flex-direction: column;
+  }
+
+  .run-export-field,
+  .run-export-field-wide {
+    flex: 1 1 100%;
+    min-width: 0;
+    max-width: none;
+  }
+
+  .run-export-btn {
+    width: 100%;
   }
 
   .run-card-foot {

@@ -1,4 +1,4 @@
-import type { IssueFacets } from '../../lib/api'
+import type { IssueFacets, IssuesQuery } from '../../lib/api'
 
 export type TaskStatusFilter =
   | 'all'
@@ -40,6 +40,26 @@ export function buildStatusOptions(
 
 export function statusFilterParam(status: TaskStatusFilter): string | undefined {
   return status === 'all' ? undefined : status
+}
+
+export interface TaskFilterSelection {
+  status: TaskStatusFilter
+  workspaceId: string
+  agentId: string
+}
+
+export function buildTaskIssuesQuery(filters: TaskFilterSelection): IssuesQuery {
+  const agentId = filters.agentId === 'all' ? undefined : filters.agentId
+  return {
+    status: statusFilterParam(filters.status),
+    workspaceId: filters.workspaceId === 'all' ? undefined : filters.workspaceId,
+    assigneeType: agentId ? 'agent' : undefined,
+    assigneeId: agentId,
+  }
+}
+
+export function hasActiveTaskFilters(filters: TaskFilterSelection): boolean {
+  return filters.status !== 'all' || filters.workspaceId !== 'all' || filters.agentId !== 'all'
 }
 
 export function statusFilterCount(

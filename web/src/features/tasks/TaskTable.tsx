@@ -1,7 +1,7 @@
 import type { Issue } from '../../lib/api'
 import { formatDateTime, formatRelativeTime, issueStatusMeta, type StatusMeta } from '../../lib/format'
 import { StatusBadge } from '../../components/StatusBadge'
-import { MonitorIcon, TaskDocIcon } from '../../components/icons'
+import { ArrowUpRightIcon, MonitorIcon, TaskDocIcon } from '../../components/icons'
 
 const avatarTones = ['indigo', 'sky', 'emerald', 'amber', 'rose', 'violet'] as const
 
@@ -16,9 +16,10 @@ function avatarTone(name: string): (typeof avatarTones)[number] {
 interface TaskTableProps {
   issues: Issue[]
   busy?: boolean
+  getTaskUrl?: (issue: Issue) => string | null
 }
 
-export function TaskTable({ issues, busy = false }: TaskTableProps) {
+export function TaskTable({ issues, busy = false, getTaskUrl }: TaskTableProps) {
   return (
     <div className="table-scroll tasks-table-scroll" aria-busy={busy}>
       <table className="data-table tasks-table">
@@ -34,7 +35,11 @@ export function TaskTable({ issues, busy = false }: TaskTableProps) {
         </thead>
         <tbody>
           {issues.map((issue) => (
-            <TaskRow key={`${issue.instance_id}:${issue.id}`} issue={issue} />
+            <TaskRow
+              key={`${issue.instance_id}:${issue.id}`}
+              issue={issue}
+              taskUrl={getTaskUrl?.(issue) ?? null}
+            />
           ))}
         </tbody>
       </table>
@@ -42,7 +47,7 @@ export function TaskTable({ issues, busy = false }: TaskTableProps) {
   )
 }
 
-function TaskRow({ issue }: { issue: Issue }) {
+function TaskRow({ issue, taskUrl }: { issue: Issue; taskUrl: string | null }) {
   const status: StatusMeta = issueStatusMeta(issue.status, issue.status_name)
   const assigneeName = issue.assignee_name?.trim()
   const assigneeLabel = assigneeName || (issue.assignee_id ? '未知负责人' : '未指派')
@@ -61,7 +66,20 @@ function TaskRow({ issue }: { issue: Issue }) {
             <TaskDocIcon width="16" height="16" />
           </span>
           <div className="task-copy">
-            <span className="task-title">{title}</span>
+            {taskUrl ? (
+              <a
+                className="task-title task-title-link"
+                href={taskUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                title={`在 ${instance} 的 Multica 中打开任务 ${identifier}`}
+              >
+                <span>{title}</span>
+                <ArrowUpRightIcon width="13" height="13" />
+              </a>
+            ) : (
+              <span className="task-title">{title}</span>
+            )}
             <span className="task-identifier">
               {identifier}
               {issue.stale ? <em className="stale-flag">已停滞</em> : null}

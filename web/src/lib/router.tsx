@@ -16,6 +16,8 @@ export interface NavigateOptions {
 
 interface RouterValue {
   pathname: string
+  search: string
+  searchParams: URLSearchParams
   navigate: (to: string, options?: NavigateOptions) => void
 }
 
@@ -34,29 +36,72 @@ export function normalizePath(path: string): string {
   return trimmed.startsWith('/') ? trimmed : `/${trimmed}`
 }
 
+interface ParsedLocation {
+  pathname: string
+  search: string
+  hash: string
+}
+
+function normalizeSearch(search: string): string {
+  if (!search || search === '?') {
+    return ''
+  }
+  return search.startsWith('?') ? search : `?${search}`
+}
+
+function readLocation(): ParsedLocation {
+  return {
+    pathname: normalizePath(window.location.pathname),
+    search: normalizeSearch(window.location.search),
+    hash: window.location.hash,
+  }
+}
+
+function parseTarget(to: string): ParsedLocation {
+  const url = new URL(to, window.location.origin)
+  return {
+    pathname: normalizePath(url.pathname),
+    search: normalizeSearch(url.search),
+    hash: url.hash,
+  }
+}
+
 export function RouterProvider({ children }: { children: ReactNode }) {
-  const [pathname, setPathname] = useState(() => normalizePath(window.location.pathname))
+  const [location, setLocation] = useState<ParsedLocation>(() =>
+    typeof window === 'undefined'
+      ? { pathname: '/', search: '', hash: '' }
+      : readLocation(),
+  )
 
   useEffect(() => {
     function handlePopState() {
-      setPathname(normalizePath(window.location.pathname))
+      setLocation(readLocation())
     }
     window.addEventListener('popstate', handlePopState)
     return () => window.removeEventListener('popstate', handlePopState)
   }, [])
 
   const navigate = useCallback((to: string, options?: NavigateOptions) => {
-    const target = normalizePath(to)
+    const next = parseTarget(to)
+    const target = `${next.pathname}${next.search}${next.hash}`
     if (options?.replace) {
       window.history.replaceState(null, '', target)
     } else {
       window.history.pushState(null, '', target)
     }
-    setPathname(target)
+    setLocation(next)
     window.scrollTo({ top: 0 })
   }, [])
 
-  const value = useMemo(() => ({ pathname, navigate }), [pathname, navigate])
+  const value = useMemo(
+    () => ({
+      pathname: location.pathname,
+      search: location.search,
+      searchParams: new URLSearchParams(location.search),
+      navigate,
+    }),
+    [location.pathname, location.search, navigate],
+  )
   return <RouterContext.Provider value={value}>{children}</RouterContext.Provider>
 }
 

@@ -1,4 +1,9 @@
-import { requestJson } from '../../lib/api'
+import { requestCsvDownload, requestJson } from '../../lib/api'
+import {
+  getBrowserTimeZone,
+  localDateStamp,
+  type DownloadedFile,
+} from '../../lib/download'
 
 export interface AutopilotRun {
   id: string
@@ -32,17 +37,26 @@ export interface AutopilotRunsResponse {
 
 export interface AutopilotRunsQuery {
   status?: string
+  autopilotId?: string
+  from?: string
+  to?: string
   limit?: number
   offset?: number
 }
 
-export function fetchAutopilotRuns(
-  query: AutopilotRunsQuery = {},
-  signal?: AbortSignal,
-): Promise<AutopilotRunsResponse> {
+export function buildAutopilotRunsParams(query: AutopilotRunsQuery = {}): URLSearchParams {
   const params = new URLSearchParams()
   if (query.status) {
     params.set('status', query.status)
+  }
+  if (query.autopilotId) {
+    params.set('autopilot_id', query.autopilotId)
+  }
+  if (query.from) {
+    params.set('from', query.from)
+  }
+  if (query.to) {
+    params.set('to', query.to)
   }
   if (query.limit !== undefined) {
     params.set('limit', String(query.limit))
@@ -50,9 +64,34 @@ export function fetchAutopilotRuns(
   if (query.offset !== undefined) {
     params.set('offset', String(query.offset))
   }
+  return params
+}
+
+export function fetchAutopilotRuns(
+  query: AutopilotRunsQuery = {},
+  signal?: AbortSignal,
+): Promise<AutopilotRunsResponse> {
+  const params = buildAutopilotRunsParams(query)
   const search = params.toString()
   return requestJson<AutopilotRunsResponse>(
     `/api/autopilot-runs${search ? `?${search}` : ''}`,
+    { signal },
+  )
+}
+
+export function exportAutopilotRunsCsv(
+  query: Omit<AutopilotRunsQuery, 'limit' | 'offset'> = {},
+  signal?: AbortSignal,
+): Promise<DownloadedFile> {
+  const params = buildAutopilotRunsParams(query)
+  const timeZone = getBrowserTimeZone()
+  if (timeZone) {
+    params.set('tz', timeZone)
+  }
+  const search = params.toString()
+  return requestCsvDownload(
+    `/api/autopilot-runs/export${search ? `?${search}` : ''}`,
+    `autopilot-runs-${localDateStamp()}.csv`,
     { signal },
   )
 }

@@ -19,6 +19,7 @@ import (
 	"github.com/sarices/multica-hub/backend/internal/httpx"
 	"github.com/sarices/multica-hub/backend/internal/hub"
 	"github.com/sarices/multica-hub/backend/internal/instance"
+	"github.com/sarices/multica-hub/backend/internal/management"
 	"github.com/sarices/multica-hub/backend/internal/poller"
 )
 
@@ -94,10 +95,32 @@ func run() int {
 		Logger:       stdLogger,
 	}, targets, fetcher, anomalyStore)
 
+	auditStore, err := management.NewSQLiteStore(db)
+	if err != nil {
+		logger.Error("failed to initialize audit store", "error", err)
+		return 1
+	}
+	recoverCtx, cancelRecover := context.WithTimeout(context.Background(), 5*time.Second)
+	recovered, err := auditStore.MarkPendingUnknown(recoverCtx, time.Now().UTC())
+	cancelRecover()
+	if err != nil {
+		logger.Error("failed to recover pending audit entries", "error", err)
+		return 1
+	}
+	if recovered > 0 {
+		logger.Warn("marked stale pending audit entries as unknown", "count", recovered)
+	}
+
 	instanceHandler := instance.NewHandler(service, stdLogger)
 	queryHandler := api.NewHandler(service, pollService, fetcher, api.Options{
 		Logger:          stdLogger,
 		RefreshInterval: cfg.PollInterval,
+	})
+	managementHandler := management.NewHandler(service, auditStore, management.Options{
+		Logger:         stdLogger,
+		RequestTimeout: cfg.RequestTimeout,
+		DemoMode:       cfg.DemoMode,
+		Refresh:        pollService.TriggerRefresh,
 	})
 	serverAPI, err := httpapi.New(httpapi.Options{
 		Version:   version,
@@ -106,6 +129,7 @@ func run() int {
 			authHandler.Register(mux)
 			instanceHandler.RegisterMutations(mux)
 			queryHandler.Register(mux)
+			managementHandler.Register(mux)
 		},
 	})
 	if err != nil {
@@ -120,12 +144,19 @@ func run() int {
 		httpx.Logging(stdLogger),
 		authHandler.Middleware,
 	)
+	// A management write may run until its upstream request timeout expires;
+	// keep WriteTimeout above it so a timed-out operation can still return a
+	// 504 response after its audit row is finalized.
+	writeTimeout := 30 * time.Second
+	if candidate := cfg.RequestTimeout + 10*time.Second; candidate > writeTimeout {
+		writeTimeout = candidate
+	}
 	server := &http.Server{
 		Addr:              cfg.Addr,
 		Handler:           handler,
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       15 * time.Second,
-		WriteTimeout:      30 * time.Second,
+		WriteTimeout:      writeTimeout,
 		IdleTimeout:       60 * time.Second,
 	}
 

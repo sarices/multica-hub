@@ -1,10 +1,10 @@
 # Multica API client (`internal/multica`)
 
-Read-only Go client for a self-hosted Multica instance's REST API, targeting
-Multica v0.16.0. It authenticates with the instance owner PAT
+Go client for a self-hosted Multica instance's REST API, targeting Multica
+v0.16.0. It authenticates with the instance owner PAT
 (`Authorization: Bearer mul_...`), scopes workspace requests with
-`X-Workspace-ID`, and only ever issues `GET` requests — there are no write
-methods in this package.
+`X-Workspace-ID`, and supports both read methods (dashboard snapshots) and the
+four M3 write methods used by the management proxy.
 
 ## Endpoints used
 
@@ -18,6 +18,10 @@ methods in this package.
 | GET | `/api/runtimes` | Agent runtimes and liveness status |
 | GET | `/api/agents?include_archived=true` | Agents (active returned; archived used for name lookup) |
 | GET | `/api/squads` | Squads (used to resolve squad-assigned issue names) |
+| DELETE | `/api/workspaces/{id}` | Delete a workspace (owner-only, irreversible) |
+| PATCH | `/api/workspaces/{id}/members/{memberId}` | Change a workspace member's role (`{"role":"owner\|admin\|member"}`) |
+| DELETE | `/api/workspaces/{id}/members/{memberId}` | Remove a workspace member (`memberId` is the member row id) |
+| POST | `/api/autopilots/{id}/trigger` | Trigger an immediate autopilot run (`X-Workspace-ID`, optional `Idempotency-Key`) |
 
 ## Usage
 
@@ -40,6 +44,11 @@ byStatus := snap.IssuesByStatus() // map[statusKey][]multica.Issue
 Individual readers are also exported: `ListWorkspaces`, `ListMembers`,
 `ListIssues`, `ListIssuesByStatus`, `ListAutopilots`, `ListAutopilotRuns`,
 `ListRuntimes`, `ListAgents`, and `ListSquads`.
+
+Write methods: `DeleteWorkspace`, `UpdateMemberRole`, `DeleteMember`, and
+`TriggerAutopilot`. They issue exactly one upstream request and **never
+retry**, because a mutating request can take effect upstream before a timeout
+or connection failure.
 
 ## Snapshot behavior
 
@@ -85,6 +94,15 @@ not part of `Snapshot`, keeping its seven slices aligned with the poller.
 - Requests honor the caller's context for cancellation and timeouts. A
   snapshot fails as a whole if any workspace request fails, so a partial view
   is never reported as healthy.
+- Write methods perform a single attempt. Failures before a complete HTTP
+  response return `*TransportError` (outcome unknown — the request may have
+  reached the instance); undecodable 2xx bodies return `*DecodeError`.
+- `*HTTPError` also exposes `ReasonCode` / `Quota` for the top-level 429 quota
+  payload (`{"reason_code":"quota_exceeded",...}`, which has no `error`
+  envelope), and `RouteNotFound` for a plain-text `404 page not found`
+  response, distinguishing a missing route (likely version mismatch) from a
+  JSON `{"error":"... not found"}` resource response. `RetryAfter` is parsed
+  for 429/503 responses.
 - Known limit: an autopilot that produces more than
   `MaxAutopilotRunsPerAutopilot` (default 100) runs inside the lookback window
   can hide older failures after a Hub restart. Routine 60-second polling only

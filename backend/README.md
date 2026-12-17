@@ -3,7 +3,8 @@
 Go backend for Multica Hub. It provides the **instance registry** (register and
 manage multiple self-hosted Multica instances, with API address, owner PAT,
 database connection, and Multica version), the 60-second polling cache with
-anomaly detection, and the **read-only dashboard query API (M1-5)**.
+anomaly detection, the **read-only dashboard query API (M1-5)**, and the
+**management write proxy + audit log (M3)**.
 
 ## Security model
 
@@ -39,7 +40,7 @@ anomaly detection, and the **read-only dashboard query API (M1-5)**.
 | `HUB_ENCRYPTION_KEY_FILE` | `<HUB_DATA_DIR>/master.key` | Master key file path |
 | `HUB_CORS_ORIGINS` | `*` | Comma-separated allowed origins (or `*`) |
 | `HUB_STATIC_DIR` | (empty) | Built frontend directory served with SPA fallback when set |
-| `HUB_DEMO_MODE` | `false` | Demo mode skips login for all routes |
+| `HUB_DEMO_MODE` | `false` | Demo mode skips login for all routes; management write routes are hard-rejected with `403` |
 | `HUB_AUTH_TOKEN` | (empty) | Fixed login token; empty generates `<HUB_DATA_DIR>/auth-token` (0600) on first start |
 | `HUB_POLL_INTERVAL` | `60s` | Dashboard snapshot polling interval (positive Go duration) |
 | `HUB_REQUEST_TIMEOUT` | `15s` | Upstream Multica API/DB request timeout (positive Go duration) |
@@ -195,9 +196,8 @@ curl -sS -X DELETE http://localhost:8080/api/instances/<id>
 
 All dashboard data is served from the poller's in-memory snapshot cache, which
 is refreshed every `HUB_POLL_INTERVAL` (default 60s). The query endpoints are
-GET-only and never write to a managed Multica instance; the upstream Multica
-client only issues GET requests. There are no write endpoints for tasks,
-autopilots, runtimes, or agents.
+GET-only and never write to a managed Multica instance; the only write paths
+are the explicit management proxy endpoints below.
 
 Before an instance is polled, the version gate checks its
 `schema_migrations` fingerprint against supported releases (`v0.16.0` at the
@@ -310,6 +310,115 @@ Query error codes:
 
 When `HUB_STATIC_DIR` is set, non-API GET requests serve files from that
 directory and fall back to `index.html` for client-side routes.
+
+## Management write proxy API (M3)
+
+Four write operations are proxied to the managed Multica instance over its
+REST API using the instance owner PAT (decrypted server-side only). The Hub
+database stays read-only with respect to Multica business data; every write
+attempt is recorded in the Hub's append-only `audit_log` table.
+
+**Prerequisites and safety gates**
+
+- `HUB_DEMO_MODE=false` is required. In demo mode all four write routes return
+  `403 management_disabled_in_demo_mode` before touching the upstream or the
+  audit log.
+- Every write route requires an authenticated session (except in demo mode)
+  via the existing auth middleware; unauthenticated requests return
+  `401 unauthorized`.
+- `audit_log` rows are written `pending` before the upstream call and
+  finalized to `success | failed | unknown` with a context decoupled from the
+  request context. A failed pending insert returns `500 audit_unavailable` and
+  does not call upstream. On startup, any leftover `pending` rows from a
+  previous process are marked `unknown` (`error_code=process_restarted`).
+- Writes are never retried automatically. A timeout or connection interruption
+  is audited as `unknown` (not `failed`), returns `504 upstream_timeout` or
+  `502 upstream_unavailable` with `error.fields.outcome=unknown`, and tells the
+  caller to refresh and confirm before retrying. `HUB_REQUEST_TIMEOUT` bounds
+  each upstream write; `http.Server.WriteTimeout` is at least
+  `max(30s, HUB_REQUEST_TIMEOUT+10s)` so the 504 and audit finalization can
+  still be delivered.
+- After a successful write the poller receives an immediate (coalesced,
+  non-blocking) refresh trigger so the cached dashboard reflects the change
+  without waiting for the next polling tick.
+- `operator` is the fixed Hub subject `hub`; the audit row also records
+  `client_ip` and `user_agent` (there is no per-user identity with the shared
+  Hub login token). Secrets (PAT, DB password, Authorization headers) are never
+  logged or audited; upstream error summaries are redacted and truncated.
+
+### Write endpoints and confirmation contract
+
+All routes return an `X-Request-ID` response header (UUID) which is also stored
+as `audit_log.request_id`. `memberId` must be the member row id returned as
+`id` by `GET /api/workspaces/{id}/members` (not `user_id`).
+
+| Method | Path | Request body | Success |
+| --- | --- | --- | --- |
+| `DELETE` | `/api/instances/{instanceID}/workspaces/{workspaceID}` | `{"confirm":{"action":"delete_workspace","workspace_id":"<workspaceID>"}}` | `204 No Content` |
+| `DELETE` | `/api/instances/{instanceID}/workspaces/{workspaceID}/members/{memberID}` | `{"confirm":{"action":"remove_member","workspace_id":"<workspaceID>","member_id":"<memberID>"}}` | `204 No Content` |
+| `PATCH` | `/api/instances/{instanceID}/workspaces/{workspaceID}/members/{memberID}` | `{"role":"owner\|admin\|member","confirm":{"action":"change_role","workspace_id":"<workspaceID>","member_id":"<memberID>","role":"<role>"}}` | `200 {"request_id":"…","member":{…}}` |
+| `POST` | `/api/instances/{instanceID}/workspaces/{workspaceID}/autopilots/{autopilotID}/trigger` | none (optional header `Idempotency-Key`, max 255 chars; generated when absent) | `200 {"request_id":"…","idempotency_key":"…","run":{…}}` |
+
+The `confirm` object is the backend-enforced second confirmation: it must be
+present and every field must echo the target exactly. Missing or mismatched
+values return `422 confirmation_failed` with `error.fields` and never call
+upstream. `role` accepts only `owner`, `admin`, or `member`; `guest` is
+rejected locally with `422 validation_failed` (it requires `project_ids` and is
+out of M3 scope). `Idempotency-Key` is forwarded upstream so concurrent retries
+with the same key deduplicate to the same run.
+
+### Management error codes
+
+| HTTP | `error.code` | When |
+| --- | --- | --- |
+| `400` | `invalid_json` | Malformed/missing JSON body or unknown field |
+| `400` | `invalid_query` | Invalid audit query parameter |
+| `403` | `management_disabled_in_demo_mode` | Any write route while `HUB_DEMO_MODE=true` |
+| `403` | `upstream_forbidden` | Upstream returned `403` |
+| `404` | `instance_not_found` | Unknown Hub instance id |
+| `404` | `workspace_not_found` / `member_not_found` / `autopilot_not_found` | Upstream JSON `404` resource response (mapped from its `error` message) |
+| `404` | `upstream_not_found` | Other upstream JSON `404` |
+| `409` | `instance_pat_missing` | Instance has no owner PAT configured |
+| `409` | `instance_credentials_invalid` | Stored PAT could not be decrypted |
+| `409` | `workspace_subscription_active` | Upstream `409` with `workspace_subscription_active` / subscription message |
+| `409` | `workspace_delete_qoder_pending` | Upstream `409` Qoder cleanup pending |
+| `409` | `upstream_conflict` | Other upstream `409` |
+| `422` | `confirmation_failed` | Missing/mismatched `confirm` payload (`error.fields` names the field) |
+| `422` | `validation_failed` | Invalid path id, unsupported role, or idempotency key too long |
+| `429` | `upstream_quota_exceeded` | Upstream top-level `429 {"reason_code":"quota_exceeded",…}`; `Retry-After` forwarded when present |
+| `429` | `upstream_rate_limited` | Other upstream `429` |
+| `500` | `audit_unavailable` | Audit pending insert failed; upstream was not called |
+| `500` | `internal_error` | Unexpected server error |
+| `502` | `upstream_unauthorized` | Upstream `401` (instance PAT invalid/revoked) |
+| `502` | `upstream_route_not_found` | Upstream plain-text `404 page not found` (route absent, likely version mismatch) |
+| `502` | `upstream_invalid_response` | Upstream `2xx` with undecodable body |
+| `502` | `upstream_error` | Other upstream `5xx` / unclassified upstream status |
+| `502` | `upstream_unavailable` | Transport failure (connection reset etc.); audit outcome `unknown` |
+| `503` | `workspace_subscription_check_failed` | Upstream `503` subscription summary check failed |
+| `503` | `upstream_service_unavailable` | Other upstream `503` |
+| `504` | `upstream_timeout` | Upstream request timed out; audit outcome `unknown` |
+
+Upstream errors include `error.fields.upstream_status` and, when present,
+`error.fields.upstream_code`; unknown-outcome errors also include
+`error.fields.outcome=unknown`.
+
+### Audit log query
+
+`GET /api/audit-logs` returns entries newest first.
+
+| Parameter | Description |
+| --- | --- |
+| `action` | `delete_workspace \| remove_member \| change_role \| trigger_autopilot` |
+| `instance_id`, `workspace_id`, `request_id` | Exact-match filters |
+| `outcome` | `pending \| success \| failed \| unknown` |
+| `limit` | Default 50, max 500 (`0` selects default) |
+| `offset` | Default 0 |
+
+Response: `200 {"entries":[…],"total":N,"limit":L,"offset":O}`; `entries` is
+always an array. Invalid filters/pagination return `400 invalid_query` with
+`error.fields`. The audit table is append-only: SQLite triggers reject any
+`DELETE` and any update of a terminal row; only `pending -> terminal`
+transitions are allowed. There are no mutation endpoints for the audit log.
 
 ## Internal Go API (for M1-3 client, M1-5 REST API, M1-8 version detection)
 

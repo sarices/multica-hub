@@ -69,6 +69,9 @@ type Service struct {
 	refreshedAt time.Time
 
 	refreshMu sync.Mutex
+
+	triggerMu      sync.Mutex
+	triggerPending bool
 }
 
 // NewService creates a polling service. When store is nil an in-memory store is
@@ -280,6 +283,33 @@ func (s *Service) Refresh(ctx context.Context) error {
 	s.mu.Unlock()
 
 	return errors.Join(errs...)
+}
+
+// TriggerRefresh starts a non-blocking immediate polling cycle after a
+// management write succeeded, so the dashboard cache reflects the change
+// without waiting for the next 60s tick. Concurrent triggers coalesce into a
+// single pending refresh.
+func (s *Service) TriggerRefresh() {
+	s.triggerMu.Lock()
+	if s.triggerPending {
+		s.triggerMu.Unlock()
+		return
+	}
+	s.triggerPending = true
+	s.triggerMu.Unlock()
+
+	go func() {
+		defer func() {
+			s.triggerMu.Lock()
+			s.triggerPending = false
+			s.triggerMu.Unlock()
+		}()
+		ctx, cancel := context.WithTimeout(context.Background(), s.cfg.Interval)
+		defer cancel()
+		if err := s.Refresh(ctx); err != nil {
+			s.logger.Printf("poller: immediate refresh: %v", err)
+		}
+	}()
 }
 
 func targetLabel(target Target) string {

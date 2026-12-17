@@ -299,6 +299,48 @@ func TestRefreshPopulatesCacheAndOverview(t *testing.T) {
 	}
 }
 
+func TestTriggerRefreshRunsImmediateCycle(t *testing.T) {
+	t0 := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
+	clock := &fakeClock{t: t0}
+	targets := &stubTargets{list: []Target{{ID: "inst-a", Name: "alpha"}}}
+	fetched := make(chan struct{}, 1)
+	release := make(chan struct{})
+	fetcher := newStubFetcher(func(ctx context.Context, target Target) (Snapshot, error) {
+		select {
+		case fetched <- struct{}{}:
+		default:
+		}
+		<-release
+		return cleanSnapshot(t0), nil
+	})
+	svc := NewService(Config{Now: clock.Now, Logger: quietLogger()}, targets, fetcher, nil)
+
+	svc.TriggerRefresh()
+	// Coalesce multiple triggers while a refresh is pending/running.
+	svc.TriggerRefresh()
+	svc.TriggerRefresh()
+
+	select {
+	case <-fetched:
+	case <-time.After(2 * time.Second):
+		t.Fatal("immediate refresh was not triggered")
+	}
+	close(release)
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		if states := svc.Instances(); len(states) == 1 && states[0].InstanceID == "inst-a" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("immediate refresh did not populate the cache")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if fetcher.Calls("inst-a") != 1 {
+		t.Fatalf("fetch calls = %d, want 1 (coalesced triggers)", fetcher.Calls("inst-a"))
+	}
+}
+
 func TestAnomalyDedupeWithinHourAndReRecordAfter(t *testing.T) {
 	t0 := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
 	clock := &fakeClock{t: t0}

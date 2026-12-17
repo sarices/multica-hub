@@ -87,7 +87,9 @@ for attempt in $(seq 1 90); do
   if [[ "$health" == *'"status":"ok"'* ]] && [[ "$health" == *"\"version\":\"${VERSION}\""* ]]; then
     overview_code="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 5 "${HEALTH_URL}/api/overview" 2>/dev/null || true)"
     page_code="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 5 "${HEALTH_URL}/" 2>/dev/null || true)"
-    if [[ "$overview_code" == "200" && "$page_code" == "200" ]]; then
+    # In non-demo mode /api/overview requires a session cookie and returns 401
+    # without one; that still proves the API and auth middleware are serving.
+    if [[ ( "$overview_code" == "200" || "$overview_code" == "401" ) && "$page_code" == "200" ]]; then
       echo "health OK: ${HEALTH_URL}/api/health -> ${health}; /api/overview -> ${overview_code}; / -> ${page_code}"
       exit 0
     fi

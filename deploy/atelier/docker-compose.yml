@@ -18,7 +18,7 @@ services:
       HUB_ADDR: 0.0.0.0:3100
       HUB_DATA_DIR: /app/data
       HUB_STATIC_DIR: /app/web/dist
-      HUB_DEMO_MODE: "true"
+      HUB_DEMO_MODE: "false"
     ports:
       - "100.79.24.69:3100:3100"
     volumes:

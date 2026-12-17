@@ -20,6 +20,7 @@ import {
   visibleStatusFilters,
 } from '../features/autopilot/format'
 import { AutopilotRunsTable } from '../features/autopilot/AutopilotRunsTable'
+import { AutopilotExportPanel } from '../features/autopilot/AutopilotExportPanel'
 import { RunPagination } from '../features/autopilot/Pagination'
 import { ManagementErrorAlert } from '../features/management/ManagementErrorAlert'
 import {
@@ -411,6 +412,14 @@ export function AutopilotPage({ demoMode = false }: AutopilotPageProps) {
               )
             })}
           </div>
+
+          <AutopilotExportPanel
+            autopilots={autopilotsData?.autopilots ?? []}
+            autopilotsLoading={isAutopilotsLoading}
+            autopilotsError={autopilotsError}
+            statusFilter={status}
+            statusLabel={activeFilterLabel}
+          />
 
           {response ? (
             <>

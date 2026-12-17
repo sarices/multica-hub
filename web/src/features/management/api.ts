@@ -1,4 +1,9 @@
-import { requestJson, requestVoid } from '../../lib/api'
+import {
+  requestJson,
+  requestVoid,
+  type Member,
+  type Workspace,
+} from '../../lib/api'
 
 export type MemberRole = 'owner' | 'admin' | 'member'
 
@@ -6,18 +11,7 @@ export const ASSIGNABLE_MEMBER_ROLES: readonly MemberRole[] = ['owner', 'admin',
 
 const MAX_PAGE_LIMIT = 500
 
-export interface ManagedWorkspace {
-  id: string
-  instance_id: string
-  instance_name: string
-  name: string
-  slug?: string
-  description?: string
-  issue_prefix?: string
-  member_count: number
-  created_at?: string
-  updated_at?: string
-}
+export type ManagedWorkspace = Workspace
 
 export interface ManagedWorkspacesResponse {
   refreshed_at?: string
@@ -35,18 +29,7 @@ export interface ManagedWorkspacesQuery {
   offset?: number
 }
 
-export interface ManagedMember {
-  id: string
-  instance_id: string
-  instance_name: string
-  workspace_id: string
-  workspace_name?: string
-  user_id: string
-  role: string
-  name?: string
-  email?: string
-  created_at?: string
-}
+export type ManagedMember = Member
 
 export interface ManagedMembersResponse {
   refreshed_at?: string

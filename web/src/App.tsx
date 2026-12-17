@@ -20,9 +20,11 @@ import { MembersPage } from './pages/MembersPage'
 import { AccountsPage } from './pages/AccountsPage'
 import { AlertsPage } from './pages/AlertsPage'
 import { AuditLogsPage } from './pages/AuditLogsPage'
+import { SearchPage } from './pages/SearchPage'
 
 const knownPaths = new Set([
   '/',
+  '/search',
   '/instances',
   '/workspaces',
   '/members',
@@ -61,6 +63,8 @@ function AppRoutes({ demoMode }: { demoMode: boolean }) {
   switch (pathname) {
     case '/':
       return <OverviewPage />
+    case '/search':
+      return <SearchPage />
     case '/instances':
       return <InstancesPage />
     case '/workspaces':

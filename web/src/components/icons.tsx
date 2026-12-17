@@ -164,6 +164,15 @@ export function ArrowUpRightIcon(props: IconProps) {
   )
 }
 
+export function DownloadIcon(props: IconProps) {
+  return (
+    <IconBase {...props}>
+      <path d="M12 3v12M7.5 10.5L12 15l4.5-4.5" />
+      <path d="M4 20h16" />
+    </IconBase>
+  )
+}
+
 export function SearchIcon(props: IconProps) {
   return (
     <IconBase {...props}>

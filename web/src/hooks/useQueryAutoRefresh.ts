@@ -52,6 +52,7 @@ export function useQueryAutoRefresh<T>(
 ): QueryAutoRefreshResult<T> {
   const fetcherRef = useRef(fetcher)
   fetcherRef.current = fetcher
+  const activeKeyRef = useRef(queryKey)
 
   const keyedFetcher = useCallback(
     async (signal: AbortSignal): Promise<KeyedResult<T>> => {
@@ -87,6 +88,11 @@ export function useQueryAutoRefresh<T>(
         : error
 
   useEffect(() => {
+    if (activeKeyRef.current !== queryKey) {
+      activeKeyRef.current = queryKey
+      refresh()
+      return
+    }
     if (data?.queryKey === queryKey) {
       return
     }

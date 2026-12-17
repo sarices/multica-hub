@@ -1,3 +1,10 @@
+import {
+  getBrowserTimeZone,
+  localDateStamp,
+  parseContentDispositionFilename,
+  type DownloadedFile,
+} from './download'
+
 export interface InstanceCounts {
   workspaces: number
   members: number
@@ -62,6 +69,48 @@ export interface Issue {
   updated_at?: string
   last_activity_at?: string
   stale: boolean
+}
+
+export interface Workspace {
+  id: string
+  instance_id: string
+  instance_name: string
+  name: string
+  slug?: string
+  description?: string
+  issue_prefix?: string
+  member_count: number
+  created_at?: string
+  updated_at?: string
+}
+
+export interface Member {
+  id: string
+  instance_id: string
+  instance_name: string
+  workspace_id: string
+  workspace_name?: string
+  user_id: string
+  role: string
+  name?: string
+  email?: string
+  created_at?: string
+}
+
+export interface Agent {
+  id: string
+  instance_id: string
+  instance_name: string
+  workspace_id: string
+  workspace_name?: string
+  name: string
+  description?: string
+  status: string
+  runtime_id?: string
+  runtime_mode?: string
+  model?: string
+  created_at?: string
+  updated_at?: string
 }
 
 export interface Anomaly {
@@ -137,8 +186,36 @@ export interface IssuesResponse {
 
 export interface IssuesQuery {
   status?: string
+  workspaceId?: string
+  assigneeType?: string
+  assigneeId?: string
   limit?: number
   offset?: number
+}
+
+export interface SearchCounts {
+  tasks: number
+  members: number
+  workspaces: number
+  total: number
+}
+
+export interface SearchResponse {
+  query: string
+  refreshed_at?: string
+  tasks: Issue[]
+  members: Member[]
+  workspaces: Workspace[]
+  counts: SearchCounts
+  limit: number
+}
+
+export interface AgentsResponse {
+  refreshed_at?: string
+  agents: Agent[]
+  total: number
+  limit: number
+  offset: number
 }
 
 export interface AuthStatus {
@@ -301,6 +378,25 @@ export async function requestVoid(
   return { requestId: readRequestId(response) }
 }
 
+export async function requestCsvDownload(
+  path: string,
+  fallbackFilename: string,
+  init: RequestInit = {},
+): Promise<DownloadedFile> {
+  const response = await fetchApi(path, {
+    ...init,
+    headers: {
+      Accept: 'text/csv',
+      ...(init.headers ?? {}),
+    },
+  })
+  const filename =
+    parseContentDispositionFilename(response.headers.get('Content-Disposition')) ??
+    fallbackFilename
+  const blob = await response.blob()
+  return { filename, blob }
+}
+
 function normalizeAuthStatus(status: AuthStatus): AuthStatus {
   return {
     authenticated: Boolean(status.authenticated),
@@ -337,10 +433,19 @@ export function fetchOverview(signal?: AbortSignal): Promise<Overview> {
   return requestJson<Overview>('/api/overview', { signal })
 }
 
-export function fetchIssues(query: IssuesQuery = {}, signal?: AbortSignal): Promise<IssuesResponse> {
+export function buildIssuesQueryParams(query: IssuesQuery = {}): URLSearchParams {
   const params = new URLSearchParams()
   if (query.status) {
     params.set('status', query.status)
+  }
+  if (query.workspaceId) {
+    params.set('workspace_id', query.workspaceId)
+  }
+  if (query.assigneeType) {
+    params.set('assignee_type', query.assigneeType)
+  }
+  if (query.assigneeId) {
+    params.set('assignee_id', query.assigneeId)
   }
   if (query.limit !== undefined) {
     params.set('limit', String(query.limit))
@@ -348,8 +453,46 @@ export function fetchIssues(query: IssuesQuery = {}, signal?: AbortSignal): Prom
   if (query.offset !== undefined) {
     params.set('offset', String(query.offset))
   }
+  return params
+}
+
+export function fetchIssues(query: IssuesQuery = {}, signal?: AbortSignal): Promise<IssuesResponse> {
+  const params = buildIssuesQueryParams(query)
   const search = params.toString()
   return requestJson<IssuesResponse>(`/api/tasks${search ? `?${search}` : ''}`, { signal })
+}
+
+export function exportTasksCsv(
+  query: IssuesQuery = {},
+  signal?: AbortSignal,
+): Promise<DownloadedFile> {
+  const params = buildIssuesQueryParams({
+    status: query.status,
+    workspaceId: query.workspaceId,
+    assigneeType: query.assigneeType,
+    assigneeId: query.assigneeId,
+  })
+  const timeZone = getBrowserTimeZone()
+  if (timeZone) {
+    params.set('tz', timeZone)
+  }
+  const search = params.toString()
+  return requestCsvDownload(
+    `/api/tasks/export${search ? `?${search}` : ''}`,
+    `tasks-${localDateStamp()}.csv`,
+    { signal },
+  )
+}
+
+export function fetchSearch(
+  query: string,
+  limit = 20,
+  signal?: AbortSignal,
+): Promise<SearchResponse> {
+  const params = new URLSearchParams()
+  params.set('q', query)
+  params.set('limit', String(limit))
+  return requestJson<SearchResponse>(`/api/search?${params.toString()}`, { signal })
 }
 
 export function fetchInstances(signal?: AbortSignal): Promise<InstancesResponse> {
@@ -407,4 +550,28 @@ export async function fetchRuntimes(signal?: AbortSignal): Promise<RuntimesRespo
     offset += batch.length
   }
   return { ...first, runtimes }
+}
+
+const AGENTS_FETCH_LIMIT = 500
+
+export async function fetchAllAgents(signal?: AbortSignal): Promise<AgentsResponse> {
+  const first = await requestJson<AgentsResponse>(
+    `/api/agents?limit=${AGENTS_FETCH_LIMIT}`,
+    { signal },
+  )
+  const agents = [...(first.agents ?? [])]
+  let offset = (first.offset || 0) + agents.length
+  while (agents.length < first.total && offset < first.total) {
+    const page = await requestJson<AgentsResponse>(
+      `/api/agents?limit=${AGENTS_FETCH_LIMIT}&offset=${offset}`,
+      { signal },
+    )
+    const batch = page.agents ?? []
+    if (batch.length === 0) {
+      break
+    }
+    agents.push(...batch)
+    offset += batch.length
+  }
+  return { ...first, agents }
 }

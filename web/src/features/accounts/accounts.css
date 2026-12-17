@@ -1,0 +1,259 @@
+.acct-table {
+  min-width: 960px;
+}
+
+.acct-table td {
+  padding: 13px 10px;
+  vertical-align: top;
+}
+
+.acct-table tbody tr.acct-row-deleted {
+  background: #fafbfd;
+}
+
+.acct-table tbody tr.acct-row-deleted:hover {
+  background: #f5f7fb;
+}
+
+.acct-table tbody tr.acct-row-deleted td:first-child {
+  box-shadow: inset 3px 0 0 #c4ccda;
+}
+
+.mgmt-mono {
+  color: var(--muted);
+  font-family: 'SFMono-Regular', Consolas, 'Liberation Mono', monospace;
+  font-size: 10.8px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.acct-user-id {
+  display: block;
+  max-width: 210px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.acct-status-cell {
+  display: grid;
+  gap: 5px;
+  justify-items: start;
+  min-width: 96px;
+}
+
+.acct-deleted-at {
+  color: var(--muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.acct-status-hint {
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.acct-instance-cell {
+  display: grid;
+  gap: 3px;
+  min-width: 110px;
+  max-width: 180px;
+}
+
+.acct-instance-id {
+  color: var(--muted);
+}
+
+.acct-memberships {
+  display: grid;
+  gap: 8px;
+  min-width: 280px;
+  max-width: 360px;
+}
+
+.acct-membership {
+  display: grid;
+  gap: 6px;
+  padding: 9px 11px;
+  background: var(--surface-soft);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+
+.acct-membership-head {
+  display: flex;
+  gap: 7px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+
+.acct-membership-ws {
+  color: var(--ink);
+  font-size: 12.5px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.acct-membership-meta {
+  display: grid;
+  gap: 2px;
+}
+
+.acct-membership-id {
+  color: var(--ink-soft);
+}
+
+.acct-membership-ws-id {
+  color: var(--muted);
+}
+
+.acct-membership-actions {
+  margin-top: 2px;
+}
+
+.acct-dates {
+  display: grid;
+  gap: 3px;
+  min-width: 112px;
+}
+
+.acct-row-actions {
+  min-width: 84px;
+}
+
+.acct-search-form {
+  flex: 1 1 280px;
+  min-width: 0;
+}
+
+.acct-search-form .search-box {
+  width: 100%;
+  max-width: 460px;
+}
+
+.acct-filter-input {
+  width: 180px;
+  height: 38px;
+  padding: 0 10px;
+  color: var(--ink-soft);
+  font: inherit;
+  font-size: 12.5px;
+  background: var(--surface);
+  border: 1px solid var(--line-strong);
+  border-radius: 9px;
+}
+
+.acct-filter-input:focus {
+  border-color: var(--indigo);
+  outline: none;
+  box-shadow: 0 0 0 3px rgba(79, 70, 229, 0.14);
+}
+
+.acct-instance-errors {
+  display: grid;
+  gap: 10px;
+  padding: 14px 16px;
+  margin-bottom: 14px;
+  color: var(--amber-strong);
+  background: var(--amber-soft);
+  border: 1px solid #f3dfb3;
+  border-radius: 12px;
+}
+
+.acct-instance-errors-head {
+  display: flex;
+  gap: 9px;
+  align-items: flex-start;
+}
+
+.acct-instance-errors-head > svg {
+  flex: 0 0 auto;
+  margin-top: 1px;
+}
+
+.acct-instance-errors-title {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.acct-instance-errors-desc {
+  margin: 3px 0 0;
+  color: var(--ink-soft);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.acct-instance-errors-list {
+  display: grid;
+  gap: 6px;
+  padding: 0;
+  margin: 0;
+  list-style: none;
+}
+
+.acct-instance-errors-list li {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  align-items: center;
+  padding: 8px 10px;
+  font-size: 12px;
+  background: rgba(255, 255, 255, 0.75);
+  border: 1px solid #f3dfb3;
+  border-radius: 8px;
+}
+
+.acct-instance-errors-name {
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.acct-instance-errors-id {
+  color: var(--muted);
+  font-family: 'SFMono-Regular', Consolas, 'Liberation Mono', monospace;
+  font-size: 10.8px;
+  overflow-wrap: anywhere;
+}
+
+.acct-instance-errors-msg {
+  color: var(--ink-soft);
+  font-size: 11.5px;
+  overflow-wrap: anywhere;
+}
+
+.acct-inline-alert {
+  align-items: flex-start;
+}
+
+.acct-inline-alert-copy {
+  display: grid;
+  flex: 1;
+  gap: 5px;
+  min-width: 0;
+}
+
+.acct-inline-alert-copy > .btn {
+  justify-self: start;
+}
+
+.acct-failure {
+  display: grid;
+  gap: 10px;
+}
+
+.acct-range {
+  color: var(--ink-soft);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+@media (max-width: 680px) {
+  .acct-search-form .search-box {
+    max-width: none;
+  }
+
+  .acct-filter-input {
+    width: 100%;
+  }
+}

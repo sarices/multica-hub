@@ -17,6 +17,8 @@ import { TasksPage } from './pages/TasksPage'
 import { RuntimesPage } from './pages/RuntimesPage'
 import { WorkspacesPage } from './pages/WorkspacesPage'
 import { MembersPage } from './pages/MembersPage'
+import { AccountsPage } from './pages/AccountsPage'
+import { AlertsPage } from './pages/AlertsPage'
 import { AuditLogsPage } from './pages/AuditLogsPage'
 
 const knownPaths = new Set([
@@ -24,9 +26,11 @@ const knownPaths = new Set([
   '/instances',
   '/workspaces',
   '/members',
+  '/accounts',
   '/tasks',
   '/autopilot',
   '/runtimes',
+  '/alerts',
   '/audit-logs',
 ])
 
@@ -63,12 +67,16 @@ function AppRoutes({ demoMode }: { demoMode: boolean }) {
       return <WorkspacesPage demoMode={demoMode} />
     case '/members':
       return <MembersPage demoMode={demoMode} />
+    case '/accounts':
+      return <AccountsPage demoMode={demoMode} />
     case '/tasks':
       return <TasksPage />
     case '/autopilot':
       return <AutopilotPage demoMode={demoMode} />
     case '/runtimes':
       return <RuntimesPage />
+    case '/alerts':
+      return <AlertsPage demoMode={demoMode} />
     case '/audit-logs':
       return <AuditLogsPage />
     default:

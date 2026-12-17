@@ -312,7 +312,7 @@ export function AuditLogsPage() {
       <PageHeader
         eyebrow="MULTICA HUB / 控制台"
         title="审计日志"
-        subtitle="查看工作区、成员与 Autopilot 写操作的审计记录，按开始时间倒序展示。"
+        subtitle="查看工作区、成员、Autopilot 与账号管理写操作的审计记录，按开始时间倒序展示。"
         actions={
           <RefreshIndicator
             intervalSeconds={DEFAULT_REFRESH_SECONDS}

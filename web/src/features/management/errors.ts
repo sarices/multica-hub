@@ -42,7 +42,10 @@ export function describeManagementError(error: unknown): ManagementErrorInfo {
   const upstreamCode = fields.upstream_code?.trim() ?? ''
   const outcome = fields.outcome?.trim().toLowerCase() ?? ''
   const isUnknownOutcome =
-    outcome === 'unknown' || code === 'upstream_timeout' || code === 'upstream_unavailable'
+    outcome === 'unknown' ||
+    code === 'upstream_timeout' ||
+    code === 'upstream_unavailable' ||
+    code === 'instance_db_timeout'
   const tone: ManagementErrorInfo['tone'] = isUnknownOutcome ? 'warning' : 'danger'
 
   let title = '操作失败'
@@ -53,6 +56,16 @@ export function describeManagementError(error: unknown): ManagementErrorInfo {
       title = 'Demo 模式禁止写操作'
       description =
         '当前 Hub 运行在 Demo 模式（HUB_DEMO_MODE=true），所有管理写接口均已禁用。请切换为非 Demo 模式并登录后再操作。'
+      break
+    case 'alerts_test_disabled_in_demo_mode':
+      title = 'Demo 模式禁止发送测试告警（403）'
+      description =
+        '当前 Hub 运行在 Demo 模式（HUB_DEMO_MODE=true），测试发送接口已禁用。请关闭 Demo 模式并登录后再发送测试通知。'
+      break
+    case 'alert_channels_not_configured':
+      title = '未配置任何告警渠道（409）'
+      description =
+        'side chat 与邮件渠道均未配置，无法发送测试通知。请在 Hub 的 .env 中配置至少一个告警渠道并重启服务后再试。'
       break
     case 'unauthorized':
       title = '登录已失效'
@@ -68,7 +81,16 @@ export function describeManagementError(error: unknown): ManagementErrorInfo {
       break
     case 'instance_credentials_invalid':
       title = '实例凭据无法解密'
-      description = '服务端无法读取该实例的 owner PAT，请检查 Hub 的加密密钥配置。'
+      description =
+        '服务端无法读取该实例的凭据（owner PAT 或数据库密码），请检查 Hub 的加密密钥配置。'
+      break
+    case 'instance_unsupported':
+      title = '实例版本不支持（409）'
+      description = '当前实例的 Multica 版本不在支持范围内，未执行任何操作。请升级实例版本后再试。'
+      break
+    case 'instance_db_unavailable':
+      title = '实例数据库不可用（503）'
+      description = '无法连接该实例的 PostgreSQL 数据库，操作未完成。请稍后重试或检查实例数据库状态。'
       break
     case 'upstream_forbidden':
       title = '上游拒绝该操作（403）'
@@ -123,11 +145,19 @@ export function describeManagementError(error: unknown): ManagementErrorInfo {
     case 'confirmation_failed':
       title = '二次确认未通过（422）'
       description =
-        '确认载荷缺失或与目标不匹配，后端已拒绝请求且未调用上游。请关闭弹窗后重新发起操作。'
+        '确认载荷缺失或与当前目标不匹配，后端已拒绝请求且未执行操作。请根据下方字段错误核对后重新发起。'
+      break
+    case 'account_not_found':
+      title = '账号不存在（404）'
+      description = '该账号可能已被移除，或用户 ID 已变更。请刷新账号列表确认最新数据。'
+      break
+    case 'account_already_deleted':
+      title = '账号已被删除（409）'
+      description = '该账号已处于 deleted 状态，无需重复删除。请刷新账号列表确认最新状态。'
       break
     case 'validation_failed':
       title = '参数校验失败（422）'
-      description = '请求参数不符合后端要求，请检查目标与角色后重试。'
+      description = '请求参数不符合后端要求，请根据下方字段错误修正后重试。'
       break
     case 'upstream_route_not_found':
       title = '实例版本不支持该接口（502）'
@@ -161,6 +191,11 @@ export function describeManagementError(error: unknown): ManagementErrorInfo {
     case 'upstream_unavailable':
       title = '结果未知'
       description = '请求可能已发送到实例，但未收到完整响应。结果未知，请刷新确认后再决定是否重试。'
+      break
+    case 'instance_db_timeout':
+      title = '结果未知'
+      description =
+        '实例数据库请求超时，结果未知，请刷新确认后再决定是否重试；前端不会自动重试。'
       break
     case 'upstream_error':
       title = '上游服务异常（502）'

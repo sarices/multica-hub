@@ -2,8 +2,10 @@ import { useState, type ReactNode } from 'react'
 import { Link, NavLink } from '../lib/router'
 import brandMarkUrl from '../assets/brand-mark.png'
 import {
+  AccountsIcon,
   AuditLogIcon,
   AutopilotIcon,
+  BellIcon,
   InstancesIcon,
   LayersIcon,
   LogoutIcon,
@@ -18,9 +20,11 @@ const navItems = [
   { to: '/instances', label: '实例', icon: InstancesIcon, match: 'prefix' as const },
   { to: '/workspaces', label: '工作区', icon: LayersIcon, match: 'prefix' as const },
   { to: '/members', label: '成员', icon: MembersIcon, match: 'prefix' as const },
+  { to: '/accounts', label: '全站账号', icon: AccountsIcon, match: 'prefix' as const },
   { to: '/tasks', label: '任务', icon: TasksIcon, match: 'prefix' as const },
   { to: '/autopilot', label: 'Autopilot', icon: AutopilotIcon, match: 'prefix' as const },
   { to: '/runtimes', label: '运行时', icon: RuntimesIcon, match: 'prefix' as const },
+  { to: '/alerts', label: '告警', icon: BellIcon, match: 'prefix' as const },
   { to: '/audit-logs', label: '审计日志', icon: AuditLogIcon, match: 'prefix' as const },
 ]
 

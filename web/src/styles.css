@@ -96,22 +96,11 @@ a {
 }
 
 .brand-mark {
-  display: inline-flex;
+  display: block;
   flex: 0 0 auto;
-  align-items: center;
-  justify-content: center;
   width: 36px;
   height: 36px;
-  padding: 4px;
-  border-radius: 10px;
-  background: radial-gradient(120% 120% at 25% 15%, #1e293b 0%, #0b1220 100%);
-  box-shadow: 0 6px 14px rgba(15, 23, 42, 0.22);
-}
-
-.brand-mark svg {
-  display: block;
-  width: 100%;
-  height: 100%;
+  object-fit: contain;
 }
 
 .brand-copy {
@@ -268,15 +257,25 @@ a {
 
 .login-brand {
   display: flex;
-  gap: 11px;
+  flex-direction: column;
   align-items: center;
-  margin-bottom: 24px;
+  gap: 6px;
+  margin-bottom: 20px;
+  text-align: center;
 }
 
-.login-brand .brand-mark {
-  width: 42px;
-  height: 42px;
-  border-radius: 12px;
+.login-lockup {
+  display: block;
+  width: min(232px, 80%);
+  height: auto;
+}
+
+.login-tagline {
+  margin: 0;
+  color: var(--muted);
+  font-size: 11.5px;
+  font-weight: 500;
+  letter-spacing: 0.14em;
 }
 
 .login-title {

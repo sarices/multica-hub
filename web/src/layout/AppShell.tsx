@@ -1,8 +1,8 @@
 import { useState, type ReactNode } from 'react'
 import { Link, NavLink } from '../lib/router'
+import brandMarkUrl from '../assets/brand-mark.png'
 import {
   AutopilotIcon,
-  BrandLogoIcon,
   InstancesIcon,
   LogoutIcon,
   OverviewIcon,
@@ -48,9 +48,7 @@ export function AppShell({ children, demoMode, onLogout }: AppShellProps) {
     <div className="app-shell">
       <aside className="sidebar">
         <Link className="brand" to="/" aria-label="Multica Hub 首页">
-          <span className="brand-mark" aria-hidden="true">
-            <BrandLogoIcon />
-          </span>
+          <img className="brand-mark" src={brandMarkUrl} alt="" width="36" height="36" />
           <span className="brand-copy">
             <strong>Multica Hub</strong>
             <small>多实例管理后台</small>

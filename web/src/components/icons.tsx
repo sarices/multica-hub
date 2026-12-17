@@ -196,20 +196,3 @@ export function LogoutIcon(props: IconProps) {
   )
 }
 
-export function BrandLogoIcon(props: IconProps) {
-  return (
-    <svg
-      xmlns="http://www.w3.org/2000/svg"
-      viewBox="356 162 342 342"
-      fill="none"
-      aria-hidden="true"
-      focusable="false"
-      {...props}
-    >
-      <path d="M 400 340 A 120 120 0 0 1 520 460" stroke="#00B8FF" strokeWidth="36" strokeLinecap="round" />
-      <path d="M 400 260 A 200 200 0 0 1 600 460" stroke="#FF4D8D" strokeWidth="36" strokeLinecap="round" />
-      <path d="M 400 180 A 280 280 0 0 1 680 460" stroke="#6A1FFF" strokeWidth="36" strokeLinecap="round" />
-      <circle cx="400" cy="460" r="44" fill="#6A1FFF" />
-    </svg>
-  )
-}

@@ -30,7 +30,7 @@ func writeTestFrontend(t *testing.T) string {
 	files := map[string]string{
 		"index.html":           "<!doctype html><title>Multica Hub</title>",
 		"assets/app-abc123.js": "console.log('hub')",
-		"favicon.svg":          "<svg xmlns=\"http://www.w3.org/2000/svg\"></svg>",
+		"favicon.png":          "png",
 	}
 	for name, content := range files {
 		target := filepath.Join(dir, filepath.FromSlash(name))
@@ -155,11 +155,11 @@ func TestStaticFilesAndSPAFallback(t *testing.T) {
 		},
 		{
 			name:            "root file is served",
-			path:            "/favicon.svg",
+			path:            "/favicon.png",
 			wantStatus:      http.StatusOK,
-			wantBody:        "<svg",
+			wantBody:        "png",
 			wantCache:       "public, max-age=3600",
-			wantContentType: "image/svg+xml",
+			wantContentType: "image/png",
 		},
 		{
 			name:       "missing asset is not replaced with index",

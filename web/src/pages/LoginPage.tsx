@@ -1,6 +1,7 @@
 import { useRef, useState, type FormEvent } from 'react'
 import { ApiError, login, type AuthStatus } from '../lib/api'
-import { AlertIcon, BrandLogoIcon } from '../components/icons'
+import brandLockupUrl from '../assets/brand-lockup.png'
+import { AlertIcon } from '../components/icons'
 
 const INVALID_TOKEN_MESSAGE = 'token 不正确'
 
@@ -49,13 +50,14 @@ export function LoginPage({ onSuccess }: LoginPageProps) {
     <main className="auth-page">
       <section className="login-card" aria-labelledby="login-title">
         <div className="login-brand">
-          <span className="brand-mark" aria-hidden="true">
-            <BrandLogoIcon />
-          </span>
-          <span className="brand-copy">
-            <strong>Multica Hub</strong>
-            <small>多实例管理后台</small>
-          </span>
+          <img
+            className="login-lockup"
+            src={brandLockupUrl}
+            alt="Multica Hub"
+            width="800"
+            height="556"
+          />
+          <p className="login-tagline">多实例管理后台</p>
         </div>
 
         <h1 id="login-title" className="login-title">

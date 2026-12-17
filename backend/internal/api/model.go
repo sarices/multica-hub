@@ -304,3 +304,23 @@ type AnomaliesResponse struct {
 	Limit       int              `json:"limit"`
 	Offset      int              `json:"offset"`
 }
+
+// SearchCounts reports the full match count per result group before the
+// per-group limit is applied.
+type SearchCounts struct {
+	Tasks      int `json:"tasks"`
+	Members    int `json:"members"`
+	Workspaces int `json:"workspaces"`
+	Total      int `json:"total"`
+}
+
+// SearchResponse is the grouped global search payload across all instances.
+type SearchResponse struct {
+	Query       string       `json:"query"`
+	RefreshedAt time.Time    `json:"refreshed_at"`
+	Tasks       []Issue      `json:"tasks"`
+	Members     []Member     `json:"members"`
+	Workspaces  []Workspace  `json:"workspaces"`
+	Counts      SearchCounts `json:"counts"`
+	Limit       int          `json:"limit"`
+}

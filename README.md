@@ -2,7 +2,7 @@
 
 面向自建 Multica 实例的独立多实例管理后台。仓库采用 `backend/` + `web/` 的 monorepo 结构：后端使用 Go，前端使用 React + Vite。
 
-当前后端提供健康检查、实例注册表、60 秒轮询缓存（含异常检测）、只读的仪表盘查询 API（总览 / 实例 / 任务 / autopilot 运行 / 运行时等）、token 登录认证、M3 管理写操作代理与审计日志（删工作区 / 移除成员 / 改角色 / 重触发 autopilot）、M4 异常告警（side chat + 邮件，卡住阈值默认 24h），以及 P1 全站账号管理（跨实例账号列表、改角色 / 移除成员复用 M3 接口、账号软删除）。非 demo 模式请使用强 token 并优先通过 HTTPS 访问。
+当前后端提供健康检查、实例注册表、60 秒轮询缓存（含异常检测）、只读的仪表盘查询 API（总览 / 实例 / 任务 / autopilot 运行 / 运行时等）、token 登录认证、M3 管理写操作代理与审计日志（删工作区 / 移除成员 / 改角色 / 重触发 autopilot）、M4 异常告警（side chat + 邮件，卡住阈值默认 24h）、P1 全站账号管理（跨实例账号列表、改角色 / 移除成员复用 M3 接口、账号软删除），以及 M5 全局搜索与任务 / Autopilot 运行记录 CSV 导出接口。非 demo 模式请使用强 token 并优先通过 HTTPS 访问。
 
 ## 目录结构
 
@@ -300,10 +300,13 @@ Hub 自身管理多个自建 Multica 实例，写操作只作用于 Hub 的实�
 | `GET` | `/api/instances/{id}` | 单个实例摘要 |
 | `GET` | `/api/workspaces` | 跨实例工作区列表（含所属实例与成员数） |
 | `GET` | `/api/members` | 跨实例工作区成员列表（成员行 `id`、`user_id`、角色、名称、邮箱） |
+| `GET` | `/api/search` | 跨实例全局搜索（任务编号/标题、成员姓名/邮箱、工作区名称/slug，按类型分组） |
 | `GET` | `/api/tasks` | 跨实例任务列表，支持筛选、facets 与分页 |
+| `GET` | `/api/tasks/export` | 按任务页筛选条件导出全部匹配任务为 CSV（带 UTF-8 BOM、日期文件名） |
 | `GET` | `/api/issues` | `/api/tasks` 的别名 |
 | `GET` | `/api/autopilots` | autopilot 定义与最近运行摘要 |
 | `GET` | `/api/autopilot-runs` | 跨实例 autopilot 运行记录 |
+| `GET` | `/api/autopilot-runs/export` | 按 autopilot 与时间范围导出全部匹配运行记录为 CSV |
 | `GET` | `/api/autopilots/{id}/runs` | 单个 autopilot 的运行记录 |
 | `GET` | `/api/runtimes` | agent 运行时列表（在线状态、绑定 agent） |
 | `GET` | `/api/agents` | 活跃 agent 列表 |
@@ -317,9 +320,16 @@ Hub 自身管理多个自建 Multica 实例，写操作只作用于 Hub 的实�
 
 实例状态取值：`ok`（轮询成功）、`error`（数据库/API 检查失败）、`unsupported`（schema 版本不在支持范围，不参与聚合且不返回缓存数据/异常）、`pending`（尚未完成首次轮询）。
 
-通用查询参数：`limit`（默认任务/运行 50、其余 200，上限 500）、`offset`、`instance_id(s)`、`workspace_id(s)`、`q`，以及按资源的 `status(es)`、`priority(ies)`、`assignee_type(s)`、`autopilot_id(s)`、`provider(s)`、`type(s)`、`severity(ies)`、`subject_type(s)`。无效 `limit` / `offset` 返回 `400 invalid_query` 与 `error.fields`。
+通用查询参数：`limit`（默认任务/运行 50、其余 200，上限 500）、`offset`、`instance_id(s)`、`workspace_id(s)`、`q`，以及按资源的 `status(es)`、`priority(ies)`、`assignee_type(s)`、`assignee_id(s)`、`autopilot_id(s)`、`provider(s)`、`type(s)`、`severity(ies)`、`subject_type(s)`，运行记录另支持 `from` / `to`（RFC3339，左闭右开，按 `triggered_at`，缺失时用 `created_at`）。无效查询参数返回 `400 invalid_query` 与 `error.fields`。
 
 列表响应统一包含 `refreshed_at`、`total`、`limit`、`offset` 与资源数组（空数组为 `[]`），任务列表额外返回 `facets`（`by_instance` / `by_status` / `by_priority`）。
+
+M5 搜索与导出接口（均只读，非 demo 模式需登录，demo 模式按读接口放行）：
+
+- `GET /api/search?q=<关键词>&limit=20`：同时匹配全部已轮询受支持实例的任务（`identifier` / `title`）、成员（`name` / `email`）与工作区（`name` / `slug`），返回 `tasks` / `members` / `workspaces` 三组、`counts`（截断前的总数）和 `limit`（默认 20、上限 50）；任务编号精确匹配优先排序。
+- `GET /api/tasks/export`：复用 `/api/tasks` 的筛选（含 `assignee_id(s)`），忽略 `limit`/`offset`，导出全部匹配任务；CSV 列与任务页一致（`任务 / 工作区 / 实例 / 负责人 / 状态 / 更新时间`），文件名 `tasks-YYYY-MM-DD.csv`。
+- `GET /api/autopilot-runs/export`：支持 `autopilot_id(s)`、`from`/`to`（左闭右开 RFC3339，按开始时间）及 `/api/autopilot-runs` 的其余筛选，忽略分页导出全部匹配记录；CSV 列与运行记录页一致（`运行 ID / Autopilot 名称 / 触发方式 / 状态 / 开始时间 / 耗时 / 失败原因`），文件名 `autopilot-runs-YYYY-MM-DD.csv`。
+- 两个导出接口均返回 `text/csv; charset=utf-8`、`Content-Disposition: attachment`，正文以 UTF-8 BOM 开头并使用 CRLF；支持 `tz=<IANA 时区>` 将单元格时间与文件名日期转换为本地时间（缺省使用服务端本地时区，前端应传浏览器时区）。完整列值、筛选语义与错误契约见 `backend/README.md`。
 
 `GET /api/workspaces` 字段：`id`、`instance_id`、`instance_name`、`name`、`slug`、`description`、`issue_prefix`、`member_count`、`created_at`、`updated_at`。`GET /api/members` 字段：`id`（成员行 `id`，写操作用作 `memberId`，不是 `user_id`）、`user_id`、`role`、`name`、`email`、`workspace_id`、`workspace_name`、`instance_id`、`instance_name`、`created_at`。两者均来自轮询快照；`instance_id` / `workspace_id` 过滤、`q` 搜索、分页与快照缺失（不支持实例、未完成首次轮询）时的空数组语义与其他只读列表一致。字段契约详见 `backend/README.md`。
 

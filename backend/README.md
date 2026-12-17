@@ -5,7 +5,8 @@ manage multiple self-hosted Multica instances, with API address, owner PAT,
 database connection, and Multica version), the 60-second polling cache with
 anomaly detection, the **read-only dashboard query API (M1-5)**, the
 **management write proxy + audit log (M3)**, **alerting (M4)**, and
-**site-wide account management (P1)**.
+**site-wide account management (P1)**, plus **global search and CSV export
+(M5)**.
 
 ## Security model
 
@@ -235,10 +236,13 @@ yet is `status: "pending"`; a healthy polled instance is `status: "ok"`.
 | `GET` | `/api/instances/{id}` | One enhanced instance summary |
 | `GET` | `/api/workspaces` | Workspaces across instances with instance identity and member counts |
 | `GET` | `/api/members` | Workspace memberships across instances (member row `id`, `user_id`, role, profile) |
+| `GET` | `/api/search` | Global grouped search across tasks, members, and workspaces |
 | `GET` | `/api/tasks` | Tasks/issues across instances with filters, facets, and pagination |
+| `GET` | `/api/tasks/export` | Export all filtered tasks as a UTF-8 CSV download |
 | `GET` | `/api/issues` | Alias of `/api/tasks` |
 | `GET` | `/api/autopilots` | Autopilot definitions with latest-run summary |
 | `GET` | `/api/autopilot-runs` | Autopilot run records across instances |
+| `GET` | `/api/autopilot-runs/export` | Export all filtered autopilot runs as a UTF-8 CSV download |
 | `GET` | `/api/autopilots/{id}/runs` | Run records for one autopilot |
 | `GET` | `/api/runtimes` | Agent runtimes with online state and bound agent names |
 | `GET` | `/api/agents` | Active agents across instances |
@@ -297,9 +301,9 @@ Resource-specific filters:
 | `/api/instances` | `status` (`ok\|error\|unsupported\|pending`, repeatable/comma-separated); `q` matches name, API URL, version, id |
 | `/api/workspaces` | `workspace_id` / `workspace_ids`; `q` matches name, slug, description, issue prefix, id, instance name |
 | `/api/members` | `workspace_id` / `workspace_ids`; `q` matches name, email, role, user id, member row id, workspace name, instance name |
-| `/api/tasks` | `status` / `statuses`, `priority` / `priorities`, `assignee_type` / `assignee_types`, `workspace_id` / `workspace_ids` |
+| `/api/tasks` | `status` / `statuses`, `priority` / `priorities`, `assignee_type` / `assignee_types`, `assignee_id` / `assignee_ids`, `workspace_id` / `workspace_ids` |
 | `/api/autopilots` | `status`, `assignee_type` / `assignee_types`, `workspace_id` / `workspace_ids` |
-| `/api/autopilot-runs` | `status`, `autopilot_id` / `autopilot_ids`, `workspace_id` / `workspace_ids` (path form fixes `autopilot_id`) |
+| `/api/autopilot-runs` | `status`, `autopilot_id` / `autopilot_ids`, `workspace_id` / `workspace_ids`, `from` / `to` (RFC3339, half-open range over `triggered_at`, falling back to `created_at`) |
 | `/api/runtimes` | `status`, `provider` / `providers`, `workspace_id` / `workspace_ids` |
 | `/api/agents` | `status`, `workspace_id` / `workspace_ids` |
 | `/api/anomalies` | `workspace_id` / `workspace_ids`, `type` / `types`, `severity` / `severities`, `subject_type` / `subject_types` |
@@ -356,7 +360,7 @@ Query error codes:
 
 | HTTP | `error.code` | When |
 | --- | --- | --- |
-| `400` | `invalid_query` | Invalid `limit`/`offset` (`error.fields` names the parameter) |
+| `400` | `invalid_query` | Invalid query parameter such as `limit`/`offset`/`q`/`tz`/`from`/`to` (`error.fields` names the parameter) |
 | `404` | `instance_not_found` | Unknown instance id on `/api/instances/{id}` |
 | `404` | `not_found` | Unknown `/api/*` path (JSON envelope even when static files are served) |
 | `405` | `method_not_allowed` | Non-GET/HEAD request to a static fallback path |
@@ -364,6 +368,130 @@ Query error codes:
 
 When `HUB_STATIC_DIR` is set, non-API GET requests serve files from that
 directory and fall back to `index.html` for client-side routes.
+
+## Search and CSV export API (M5)
+
+M5 adds read-only global search and streaming CSV exports. These endpoints
+only read the poller's in-memory snapshot cache and never write to a managed
+Multica instance. They are ordinary `GET /api/*` routes: non-demo mode requires
+the existing session cookie, while demo mode allows them as read endpoints
+without enabling any write route. Non-GET methods return `405`.
+
+### Global search
+
+`GET /api/search?q=<keyword>&limit=20`
+
+- `q` is required, trimmed, and limited to 200 characters.
+- Matching is case-insensitive substring matching within each resource type:
+  - `tasks`: `identifier` and `title`
+  - `members`: `name` and `email`
+  - `workspaces`: `name` and `slug`
+- Searches every registered instance that has a supported, completed snapshot;
+  unsupported/error/pending instances contribute no rows.
+- `limit` defaults to `20` and is capped at `50` per result group; `0` selects
+  the default. It does not affect `counts`.
+- Exact identifier matches rank before identifier prefix/substring and title
+  matches. Exact member name/email and workspace name/slug matches rank first
+  within their groups. Remaining ties preserve the dataset ordering.
+
+Response shape:
+
+```json
+{
+  "query": "BLUE-340",
+  "refreshed_at": "2026-12-17T04:00:00Z",
+  "tasks": [],
+  "members": [],
+  "workspaces": [],
+  "counts": {
+    "tasks": 1,
+    "members": 0,
+    "workspaces": 0,
+    "total": 1
+  },
+  "limit": 20
+}
+```
+
+- `tasks` items use the same `Issue` shape as `/api/tasks` (including
+  `instance_id`, `instance_name`, `workspace_id`, `workspace_name`, `id`,
+  `identifier`, `title`, `status`, and assignee fields).
+- `members` items use the same `Member` shape as `/api/members` (including
+  `instance_id`, `instance_name`, `workspace_id`, `workspace_name`, `name`,
+  `email`, and `user_id`).
+- `workspaces` items use the same `Workspace` shape as `/api/workspaces`
+  (including `instance_id`, `instance_name`, `id`, `name`, and `slug`).
+- `counts` always reports the full match counts before `limit` is applied.
+  Arrays are always `[]` when empty.
+- Missing/blank `q` or invalid `limit` returns `400 invalid_query` with
+  `error.fields`.
+
+### CSV exports
+
+| Method | Path | Same filters as |
+| --- | --- | --- |
+| `GET` | `/api/tasks/export` | `/api/tasks` |
+| `GET` | `/api/autopilot-runs/export` | `/api/autopilot-runs` |
+
+Exports apply the same filters as their list endpoints but ignore `limit` and
+`offset`: every matching row is streamed, with no 500-row cap or truncation.
+Task exports accept `instance_id(s)`, `workspace_id(s)`, `status(es)`,
+`priority(ies)`, `assignee_type(s)`, `assignee_id(s)`, and `q`. Run exports
+accept `instance_id(s)`, `workspace_id(s)`, `autopilot_id(s)`, `status(es)`,
+`q`, `from`, and `to`; `from` is inclusive, `to` is exclusive, both are
+RFC3339 timestamps, and the range is evaluated against `triggered_at` (or
+`created_at` when `triggered_at` is absent).
+
+Both export endpoints accept an optional `tz` query parameter (IANA timezone
+name, for example `Asia/Shanghai`). Timestamps in CSV cells and the date in the
+download filename are rendered in that timezone; when omitted, the server's
+local timezone is used. Frontends should pass the browser's IANA timezone so
+users see local time. An unknown `tz`, malformed `from`/`to`, or `to <= from`
+returns `400 invalid_query` with `error.fields`.
+
+Success response headers:
+
+- `Content-Type: text/csv; charset=utf-8`
+- `Content-Disposition: attachment; filename="tasks-YYYY-MM-DD.csv"` for tasks
+  and `filename="autopilot-runs-YYYY-MM-DD.csv"` for runs
+- `Cache-Control: no-store`
+- `X-Content-Type-Options: nosniff`
+
+The response body starts with a UTF-8 BOM (`EF BB BF`), uses CRLF row endings,
+and is encoded with Go's `encoding/csv` quoting rules.
+
+**Task CSV columns** (aligned with the task monitoring table):
+
+| Column | Value |
+| --- | --- |
+| `任务` | `标题 (编号)`; uses `id` when `identifier` is absent and omits the suffix when both are absent |
+| `工作区` | `workspace_name`, falling back to `workspace_id` |
+| `实例` | `instance_name` |
+| `负责人` | `assignee_name`, falling back to `未知负责人` when an assignee id exists, otherwise `未指派` |
+| `状态` | `待办` / `进行中` / `待评审` / `阻塞` / `已完成` / `已取消`; unknown statuses use `status_name` then `status` |
+| `更新时间` | `updated_at`, falling back to `last_activity_at`, formatted `YYYY-MM-DD HH:mm` in `tz`; missing values are `—` |
+
+**Autopilot run CSV columns** (aligned with the run table):
+
+| Column | Value |
+| --- | --- |
+| `运行 ID` | `id` |
+| `Autopilot 名称` | `autopilot_name`, falling back to `autopilot_id` |
+| `触发方式` | `定时调度` / `手动` / `Webhook` / `API`, or the raw `source` |
+| `状态` | `成功` / `已创建任务` / `运行中` / `失败` / `已跳过` / `等待中`, or the raw status |
+| `开始时间` | `triggered_at`, falling back to `created_at`, formatted `YYYY-MM-DD HH:mm:ss` in `tz`; missing values are `—` |
+| `耗时` | Formatted like the UI (`ms`, `s`, `m`, `h`); active runs without a duration show `进行中`, others `—` |
+| `失败原因` | `failure_reason` (with `reason_code` in parentheses when different), or `接口未返回失败原因` for failed runs without one |
+
+Examples:
+
+```bash
+curl -sS -b cookiejar 'http://localhost:8080/api/search?q=DEMO-12'
+curl -sS -b cookiejar -OJ \
+  'http://localhost:8080/api/tasks/export?status=in_progress&workspace_id=<workspaceID>&assignee_type=agent&assignee_id=<agentID>&tz=Asia/Shanghai'
+curl -sS -b cookiejar -OJ \
+  'http://localhost:8080/api/autopilot-runs/export?autopilot_id=<autopilotID>&from=2026-12-16T00:00:00%2B08:00&to=2026-12-17T00:00:00%2B08:00&tz=Asia/Shanghai'
+```
 
 ## Management write proxy API (M3)
 

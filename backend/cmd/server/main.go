@@ -83,6 +83,23 @@ func run() int {
 		RequestTimeout:      cfg.RequestTimeout,
 		VersionCheckTimeout: cfg.RequestTimeout,
 	})
+	signalCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	preflightRecords := fetcher.Preflight(signalCtx)
+	accepted, rejected := 0, 0
+	for _, record := range preflightRecords {
+		if record.Err == "" {
+			accepted++
+		} else {
+			rejected++
+		}
+	}
+	logger.Info(
+		"version preflight completed",
+		"checked", len(preflightRecords),
+		"accepted", accepted,
+		"rejected", rejected,
+	)
 	anomalyStore, err := poller.NewSQLiteStore(db)
 	if err != nil {
 		logger.Error("failed to initialize anomaly store", "error", err)
@@ -129,8 +146,6 @@ func run() int {
 		IdleTimeout:       60 * time.Second,
 	}
 
-	signalCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
 	pollDone := make(chan struct{})
 	go func() {
 		defer close(pollDone)

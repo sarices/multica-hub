@@ -216,6 +216,7 @@ gh workflow run deploy-atelier.yml -R sarices/multica-hub --ref main
 | `HUB_ALERT_SMTP_PASSWORD` | 空 | SMTP 密码（可选） |
 | `HUB_ALERT_SMTP_TLS` | `starttls` | `starttls` / `tls` / `none` |
 | `HUB_ALERT_MAX_ATTEMPTS` | `5` | 每个渠道单条通知的最大投递尝试次数（正整数） |
+| `HUB_ALERT_DISABLED_INSTANCES` | 空 | 强制关闭告警的实例名单，逗号分隔，可填实例 ID 或名称（不区分大小写）；启动时读取 |
 | `VITE_API_PROXY_TARGET` | `http://127.0.0.1:8080` | Vite 开发服务器代理目标 |
 | `HUB_PORT` | `8080` | Compose 映射到宿主机的端口 |
 | `HUB_TAG` | `local` | Compose 本地镜像标签 |
@@ -310,6 +311,8 @@ Hub 自身管理多个自建 Multica 实例，写操作只作用于 Hub 的实�
 | `GET` | `/api/alerts` | 告警事件与各渠道投递记录（含渠道配置状态） |
 | `GET` | `/api/alert-incidents` | 当前/历史告警 incident 状态（活跃、已恢复） |
 | `POST` | `/api/alerts/test` | 发送测试通知（非 demo 模式；可指定渠道） |
+| `GET` | `/api/alert-settings` | 各实例告警开关的生效状态（含是否被环境变量关闭）与 `env_disabled` 名单 |
+| `PUT` | `/api/alert-settings/{instanceId}` | 切换实例告警开关，请求体 `{"enabled":bool}`（路径可填实例 ID 或名称；demo 模式 403） |
 | `GET` | `/api/accounts` | 跨实例全站账号列表（直连各实例 PG；支持筛选/分页） |
 
 实例状态取值：`ok`（轮询成功）、`error`（数据库/API 检查失败）、`unsupported`（schema 版本不在支持范围，不参与聚合且不返回缓存数据/异常）、`pending`（尚未完成首次轮询）。
@@ -343,6 +346,7 @@ Hub 自身管理多个自建 Multica 实例，写操作只作用于 Hub 的实�
 - **邮件**：Resend HTTP API（`HUB_ALERT_RESEND_API_KEY`，优先）或 SMTP（`HUB_ALERT_SMTP_HOST`，支持 `starttls` / `tls` / `none`），收件人 `HUB_ALERT_EMAIL_TO` 逗号分隔；正文为纯文本，包含实例、异常类型、标题、详情、元数据与 Hub 链接（若配置了 `HUB_PUBLIC_URL`）。
 - **重试**：每条渠道投递独立持久化（`alert_deliveries`），失败按指数退避重试（`10s` 起，上限 `5m`），最多 `HUB_ALERT_MAX_ATTEMPTS` 次后标记 `failed`；重试状态跨进程重启保留。通知文本不包含 PAT、DB 密码等密钥。
 - **测试入口**：`POST /api/alerts/test`（非 demo 模式；demo 下 `403 alerts_test_disabled_in_demo_mode`）同步向指定 `channels`（缺省为所有已配置渠道）发送测试事件，返回 `{"ok":bool,"event":{…},"results":[{channel,status,error?}]}`；无已配置渠道返回 `409 alert_channels_not_configured`。`GET /api/alerts` 返回的 `channels` 字段展示 `side_chat` / `email` 是否配置、邮件服务商与收件人数（不含密钥）。
+- **按实例开关**：告警开关默认开启。关闭的实例不产生新事件、不投递（已排队的 pending 投递标记 `skipped`），不计入活跃 incident；关闭时已有的活跃 incident 立即标记为 resolved，不发送恢复通知。可通过 `PUT /api/alert-settings/{instanceId}`（请求体 `{"enabled":false}`，路径支持实例 ID 或名称，即时生效；重新开启会触发一次即时轮询）或环境变量 `HUB_ALERT_DISABLED_INSTANCES`（启动时读取的强制关闭名单，优先于 API 开关）控制。`GET /api/alert-settings` 可查看各实例生效状态。
 
 ### 全站账号管理（P1）
 

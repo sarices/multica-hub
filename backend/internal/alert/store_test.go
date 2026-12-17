@@ -309,3 +309,120 @@ func TestSettingsRoundTrip(t *testing.T) {
 		t.Fatal("setting still exists after delete")
 	}
 }
+
+func TestInstanceAlertSettingPersistence(t *testing.T) {
+	store := newTestStore(t)
+	ctx := context.Background()
+	now := time.Date(2026, 12, 17, 4, 0, 0, 0, time.UTC)
+
+	enabled, err := store.InstanceAlertsEnabled(ctx, "inst-1")
+	if err != nil || !enabled {
+		t.Fatalf("default InstanceAlertsEnabled = %v, %v; want true", enabled, err)
+	}
+	disabled, err := store.DisabledInstanceAlertIDs(ctx)
+	if err != nil || len(disabled) != 0 {
+		t.Fatalf("default disabled IDs = %v, %v; want empty", disabled, err)
+	}
+	if err := store.SetInstanceAlertsEnabled(ctx, "INST-1", false, now); err != nil {
+		t.Fatalf("SetInstanceAlertsEnabled false: %v", err)
+	}
+	if enabled, err := store.InstanceAlertsEnabled(ctx, "inst-1"); err != nil || enabled {
+		t.Fatalf("disabled InstanceAlertsEnabled = %v, %v; want false", enabled, err)
+	}
+	disabled, err = store.DisabledInstanceAlertIDs(ctx)
+	if err != nil || len(disabled) != 1 {
+		t.Fatalf("disabled IDs = %v, %v; want [inst-1]", disabled, err)
+	}
+	if _, ok := disabled["inst-1"]; !ok {
+		t.Fatalf("disabled IDs = %v, want inst-1", disabled)
+	}
+	if err := store.SetSetting(ctx, "instance_alerts:inst-2", "enabled", now); err != nil {
+		t.Fatalf("SetSetting explicit enabled: %v", err)
+	}
+	if disabled, err := store.DisabledInstanceAlertIDs(ctx); err != nil || len(disabled) != 1 {
+		t.Fatalf("disabled IDs with explicit enabled = %v, %v", disabled, err)
+	}
+	if err := store.SetInstanceAlertsEnabled(ctx, "inst-1", true, now); err != nil {
+		t.Fatalf("SetInstanceAlertsEnabled true: %v", err)
+	}
+	if enabled, err := store.InstanceAlertsEnabled(ctx, "inst-1"); err != nil || !enabled {
+		t.Fatalf("re-enabled InstanceAlertsEnabled = %v, %v; want true", enabled, err)
+	}
+	if disabled, err := store.DisabledInstanceAlertIDs(ctx); err != nil || len(disabled) != 0 {
+		t.Fatalf("disabled IDs after enable = %v, %v; want empty", disabled, err)
+	}
+}
+
+func TestResolveInstanceIncidentsAndSkipPendingDeliveries(t *testing.T) {
+	store := newTestStore(t)
+	ctx := context.Background()
+	now := time.Date(2026, 12, 17, 4, 0, 0, 0, time.UTC)
+	anomalies := sampleAnomalies(now)
+	prod := poller.Anomaly{
+		Fingerprint:  "inst-2|task_stale|task|issue-2",
+		InstanceID:   "inst-2",
+		InstanceName: "prod",
+		Type:         poller.AnomalyTaskStale,
+		Severity:     poller.SeverityWarning,
+		SubjectType:  poller.SubjectTask,
+		SubjectID:    "issue-2",
+		Title:        "任务超时未更新：PROD-2",
+		DetectedAt:   now,
+		RecordedAt:   now,
+	}
+	anomalies = append(anomalies, prod)
+	channels := []string{ChannelSideChat, ChannelEmail}
+	created, err := store.Reconcile(ctx, anomalies, channels, now)
+	if err != nil {
+		t.Fatalf("Reconcile: %v", err)
+	}
+	if created != 3 {
+		t.Fatalf("created = %d, want 3", created)
+	}
+
+	later := now.Add(time.Minute)
+	resolved, err := store.ResolveInstanceIncidents(ctx, "inst-1", later)
+	if err != nil || resolved != 2 {
+		t.Fatalf("ResolveInstanceIncidents = %d, %v; want 2", resolved, err)
+	}
+	active := true
+	incidents, total, err := store.ListIncidents(ctx, IncidentFilter{Active: &active})
+	if err != nil || total != 1 || incidents[0].InstanceID != "inst-2" {
+		t.Fatalf("active incidents = %d %+v err=%v", total, incidents, err)
+	}
+	inactive := false
+	incidents, total, _ = store.ListIncidents(ctx, IncidentFilter{Active: &inactive})
+	if total != 2 {
+		t.Fatalf("resolved incidents = %d, want 2", total)
+	}
+	for _, incident := range incidents {
+		if incident.InstanceID != "inst-1" || incident.ResolvedAt.IsZero() {
+			t.Fatalf("resolved incident = %+v", incident)
+		}
+	}
+
+	skipped, err := store.SkipPendingDeliveriesForInstance(ctx, "inst-1", "disabled", later)
+	if err != nil || skipped != 4 {
+		t.Fatalf("SkipPendingDeliveriesForInstance = %d, %v; want 4", skipped, err)
+	}
+	tasks, err := store.ListDueDeliveries(ctx, later, 50)
+	if err != nil || len(tasks) != 2 {
+		t.Fatalf("due deliveries after skip = %d, %v; want 2", len(tasks), err)
+	}
+	for _, task := range tasks {
+		if task.Notification.InstanceID != "inst-2" {
+			t.Fatalf("pending delivery for disabled instance: %+v", task.Notification)
+		}
+	}
+	events, _, err := store.ListEvents(ctx, EventFilter{InstanceID: "inst-1"})
+	if err != nil || len(events) != 2 {
+		t.Fatalf("inst-1 events = %d, %v; want 2", len(events), err)
+	}
+	for _, event := range events {
+		for _, delivery := range event.Deliveries {
+			if delivery.Status != DeliverySkipped || delivery.LastError != "disabled" {
+				t.Fatalf("skipped delivery = %+v", delivery)
+			}
+		}
+	}
+}

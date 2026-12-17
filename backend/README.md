@@ -63,6 +63,7 @@ anomaly detection, the **read-only dashboard query API (M1-5)**, the
 | `HUB_ALERT_SMTP_PASSWORD` | (empty) | Optional SMTP password |
 | `HUB_ALERT_SMTP_TLS` | `starttls` | `starttls`, `tls`, or `none` |
 | `HUB_ALERT_MAX_ATTEMPTS` | `5` | Maximum delivery attempts per channel before `failed` |
+| `HUB_ALERT_DISABLED_INSTANCES` | (empty) | Comma-separated instance IDs or names (case-insensitive) whose alerts are force-disabled; read at startup |
 
 ## Run
 
@@ -509,6 +510,26 @@ after a restart. Alert message text includes the instance, anomaly type,
 severity, title, detail, metadata and (when `HUB_PUBLIC_URL` is set) a Hub
 link.
 
+### Per-instance alert switch
+
+Every registered instance has an alert switch that is **on by default**.
+Disabled instances are filtered out before reconciliation: they create no new
+events, receive no deliveries (new or already-queued pending deliveries are
+marked `skipped`), and are excluded from active incidents. When an instance is
+disabled, its active incidents are marked resolved immediately without a
+recovery notification.
+
+- **API**: `GET /api/alert-settings` lists each instance's effective state;
+  `PUT /api/alert-settings/{instanceId}` with `{"enabled":bool}` toggles it.
+  The path accepts an instance ID or name. Disabling takes effect immediately
+  (resolves incidents and skips pending deliveries); re-enabling persists the
+  switch and triggers an immediate poll cycle so active anomalies re-alert.
+  Writes are rejected in demo mode (`403 alert_settings_disabled_in_demo_mode`).
+- **Environment**: `HUB_ALERT_DISABLED_INSTANCES` is a comma-separated list of
+  instance IDs or names (case-insensitive) that force alerts off. It is read
+  at startup and overrides the API switch: re-enabling such an instance via
+  the API returns `409 instance_alerts_disabled_by_env`.
+
 ### Alert endpoints
 
 | Method | Path | Description |
@@ -516,6 +537,8 @@ link.
 | `GET` | `/api/alerts` | List alert events newest first with deliveries and channel status. Filters: `instance_id`, `kind` (`triggered\|test`), `channel` (`side_chat\|email`), `status` (`pending\|sent\|failed\|skipped`), `limit`/`offset` |
 | `GET` | `/api/alert-incidents` | List incident state. Filters: `instance_id`, `type`, `severity` (`error\|warning`), `active` (`true\|false`), `limit`/`offset` |
 | `POST` | `/api/alerts/test` | Synchronously send a test notification. Body `{"channels":["side_chat","email"],"title":"…","detail":"…"}` (`channels` defaults to all configured channels). Returns `200 {"ok":bool,"event":{…},"results":[…]}`; `409 alert_channels_not_configured` when nothing is configured; `403 alerts_test_disabled_in_demo_mode` in demo mode; `422 validation_failed` for invalid input |
+| `GET` | `/api/alert-settings` | List every registered instance with its effective alert switch (`instance_id`, `instance_name`, `alerts_enabled`, `disabled_by_env`) plus `env_disabled` |
+| `PUT` | `/api/alert-settings/{instanceId}` | Toggle one instance's alert switch. Body `{"enabled":bool}`. Accepts instance ID or name; returns the updated item. `403 alert_settings_disabled_in_demo_mode`, `404 instance_not_found`, `409 instance_alerts_disabled_by_env`, `422 validation_failed` |
 
 `GET /api/alerts` response:
 `{"events":[…],"total":N,"limit":L,"offset":O,"channels":{"side_chat":{"configured":bool},"email":{"configured":bool,"provider":"resend|smtp","recipient_count":N}}}`.

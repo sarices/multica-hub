@@ -1,6 +1,7 @@
 package alert
 
 import (
+	"context"
 	"errors"
 	"log"
 	"net/http"
@@ -8,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/sarices/multica-hub/backend/internal/httpx"
+	"github.com/sarices/multica-hub/backend/internal/instance"
 )
 
 const (
@@ -17,15 +19,27 @@ const (
 
 // HandlerOptions tunes the alert HTTP handler.
 type HandlerOptions struct {
-	Logger   *log.Logger
-	DemoMode bool
+	Logger    *log.Logger
+	DemoMode  bool
+	Instances InstanceDirectory
+	// Refresh triggers an immediate poll cycle after a switch is re-enabled so
+	// active anomalies reconcile without waiting for the next interval. It must
+	// not block the response.
+	Refresh func()
 }
 
 // Handler serves alert event/incident queries and the channel test endpoint.
 type Handler struct {
-	service  *Service
-	logger   *log.Logger
-	demoMode bool
+	service   *Service
+	logger    *log.Logger
+	demoMode  bool
+	instances InstanceDirectory
+	refresh   func()
+}
+
+// InstanceDirectory lists registered instances for alert switch management.
+type InstanceDirectory interface {
+	List(ctx context.Context) ([]instance.View, error)
 }
 
 // NewHandler creates an alert HTTP handler.
@@ -33,7 +47,13 @@ func NewHandler(service *Service, opts HandlerOptions) *Handler {
 	if opts.Logger == nil {
 		opts.Logger = log.Default()
 	}
-	return &Handler{service: service, logger: opts.Logger, demoMode: opts.DemoMode}
+	return &Handler{
+		service:   service,
+		logger:    opts.Logger,
+		demoMode:  opts.DemoMode,
+		instances: opts.Instances,
+		refresh:   opts.Refresh,
+	}
 }
 
 // Register wires the alert routes.
@@ -41,6 +61,8 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/alerts", h.handleListEvents)
 	mux.HandleFunc("GET /api/alert-incidents", h.handleListIncidents)
 	mux.HandleFunc("POST /api/alerts/test", h.handleSendTest)
+	mux.HandleFunc("GET /api/alert-settings", h.handleListAlertSettings)
+	mux.HandleFunc("PUT /api/alert-settings/{instanceId}", h.handleUpdateAlertSetting)
 }
 
 type listEventsResponse struct {
@@ -56,6 +78,23 @@ type listIncidentsResponse struct {
 	Total     int             `json:"total"`
 	Limit     int             `json:"limit"`
 	Offset    int             `json:"offset"`
+}
+
+type alertSettingItem struct {
+	InstanceID    string `json:"instance_id"`
+	InstanceName  string `json:"instance_name"`
+	AlertsEnabled bool   `json:"alerts_enabled"`
+	DisabledByEnv bool   `json:"disabled_by_env"`
+}
+
+type alertSettingsResponse struct {
+	Instances   []alertSettingItem `json:"instances"`
+	Total       int                `json:"total"`
+	EnvDisabled []string           `json:"env_disabled"`
+}
+
+type updateAlertSettingRequest struct {
+	Enabled *bool `json:"enabled"`
 }
 
 func (h *Handler) handleListEvents(w http.ResponseWriter, r *http.Request) {
@@ -224,6 +263,118 @@ func (h *Handler) handleSendTest(w http.ResponseWriter, r *http.Request) {
 		results = []TestResult{}
 	}
 	httpx.WriteJSON(w, http.StatusOK, testAlertResponse{OK: ok, Event: event, Results: results})
+}
+
+func (h *Handler) handleListAlertSettings(w http.ResponseWriter, r *http.Request) {
+	views, err := h.loadInstances(r.Context())
+	if err != nil {
+		h.logger.Printf("alert: list instances: %v", err)
+		httpx.WriteError(w, http.StatusInternalServerError, "internal_error", "internal server error", nil)
+		return
+	}
+	items := make([]alertSettingItem, 0, len(views))
+	for _, view := range views {
+		storedEnabled, err := h.service.InstanceAlertsEnabled(r.Context(), view.ID)
+		if err != nil {
+			h.logger.Printf("alert: list alert settings: %v", err)
+			httpx.WriteError(w, http.StatusInternalServerError, "internal_error", "internal server error", nil)
+			return
+		}
+		disabledByEnv := h.service.InstanceDisabledByEnv(view.ID, view.Name)
+		items = append(items, alertSettingItem{
+			InstanceID:    view.ID,
+			InstanceName:  view.Name,
+			AlertsEnabled: storedEnabled && !disabledByEnv,
+			DisabledByEnv: disabledByEnv,
+		})
+	}
+	httpx.WriteJSON(w, http.StatusOK, alertSettingsResponse{
+		Instances:   items,
+		Total:       len(items),
+		EnvDisabled: h.service.EnvDisabledInstances(),
+	})
+}
+
+func (h *Handler) handleUpdateAlertSetting(w http.ResponseWriter, r *http.Request) {
+	if h.demoMode {
+		httpx.WriteError(w, http.StatusForbidden, "alert_settings_disabled_in_demo_mode", "alert setting writes are disabled in demo mode", nil)
+		return
+	}
+	var req updateAlertSettingRequest
+	if status, code, message := httpx.DecodeJSON(w, r, &req); status != 0 {
+		httpx.WriteError(w, status, code, message, nil)
+		return
+	}
+	if req.Enabled == nil {
+		httpx.WriteError(w, http.StatusUnprocessableEntity, "validation_failed", "request validation failed",
+			map[string]string{"enabled": "is required"})
+		return
+	}
+	views, err := h.loadInstances(r.Context())
+	if err != nil {
+		h.logger.Printf("alert: list instances: %v", err)
+		httpx.WriteError(w, http.StatusInternalServerError, "internal_error", "internal server error", nil)
+		return
+	}
+	key := strings.TrimSpace(r.PathValue("instanceId"))
+	view, found := findInstance(views, key)
+	if !found {
+		httpx.WriteError(w, http.StatusNotFound, "instance_not_found", "instance not found", nil)
+		return
+	}
+	disabledByEnv := h.service.InstanceDisabledByEnv(view.ID, view.Name)
+	if *req.Enabled && disabledByEnv {
+		httpx.WriteError(w, http.StatusConflict, "instance_alerts_disabled_by_env",
+			"alerts for this instance are force-disabled by HUB_ALERT_DISABLED_INSTANCES", nil)
+		return
+	}
+	if err := h.service.SetInstanceAlertsEnabled(r.Context(), view.ID, *req.Enabled); err != nil {
+		var validation *ValidationError
+		if errors.As(err, &validation) {
+			httpx.WriteError(w, http.StatusUnprocessableEntity, "validation_failed", "request validation failed",
+				map[string]string{validation.Field: validation.Message})
+			return
+		}
+		h.logger.Printf("alert: update alert setting: %v", err)
+		httpx.WriteError(w, http.StatusInternalServerError, "internal_error", "internal server error", nil)
+		return
+	}
+	if *req.Enabled && h.refresh != nil {
+		h.refresh()
+	}
+	httpx.WriteJSON(w, http.StatusOK, alertSettingItem{
+		InstanceID:    view.ID,
+		InstanceName:  view.Name,
+		AlertsEnabled: *req.Enabled && !disabledByEnv,
+		DisabledByEnv: disabledByEnv,
+	})
+}
+
+func (h *Handler) loadInstances(ctx context.Context) ([]instance.View, error) {
+	if h.service == nil {
+		return nil, errors.New("alert service is unavailable")
+	}
+	if h.instances == nil {
+		return nil, errors.New("instance directory is not configured")
+	}
+	return h.instances.List(ctx)
+}
+
+func findInstance(views []instance.View, key string) (instance.View, bool) {
+	if key == "" {
+		return instance.View{}, false
+	}
+	for _, view := range views {
+		if view.ID == key {
+			return view, true
+		}
+	}
+	for _, view := range views {
+		if strings.EqualFold(view.Name, key) {
+			return view, true
+		}
+	}
+	return instance.View{}, false
 }
 
 func parsePagination(q map[string][]string, limit, offset *int, fields map[string]string) (int, string, string) {

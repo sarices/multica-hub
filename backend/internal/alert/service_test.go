@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sarices/multica-hub/backend/internal/instance"
 	"github.com/sarices/multica-hub/backend/internal/poller"
 )
 
@@ -333,5 +334,330 @@ func TestFormatText(t *testing.T) {
 		if !strings.Contains(text, want) {
 			t.Fatalf("text missing %q:\n%s", want, text)
 		}
+	}
+}
+
+func instanceScopedAnomalies(now time.Time) []poller.Anomaly {
+	demo := sampleAnomalies(now)
+	for i := range demo {
+		demo[i].InstanceName = "atelier-demo"
+	}
+	prod := poller.Anomaly{
+		Fingerprint:  "inst-2|task_stale|task|issue-2",
+		InstanceID:   "inst-2",
+		InstanceName: "prod",
+		Type:         poller.AnomalyTaskStale,
+		Severity:     poller.SeverityWarning,
+		SubjectType:  poller.SubjectTask,
+		SubjectID:    "issue-2",
+		WorkspaceID:  "ws-2",
+		Title:        "任务超时未更新：PROD-2",
+		Detail:       "状态为 in_progress，已 25 小时未更新",
+		DetectedAt:   now,
+		RecordedAt:   now,
+	}
+	return append(demo, prod)
+}
+
+func TestServiceDisableInstanceSuppressesAlertsAndResolves(t *testing.T) {
+	store := newTestStore(t)
+	now := time.Date(2026, 12, 17, 4, 0, 0, 0, time.UTC)
+	side := &fakeChannel{name: ChannelSideChat, configured: true}
+	email := &fakeChannel{name: ChannelEmail, configured: true}
+	service := NewService(store, Options{
+		Now:      func() time.Time { return now },
+		Channels: []Channel{side, email},
+	})
+	ctx := context.Background()
+	anomalies := instanceScopedAnomalies(now)
+
+	service.Evaluate(ctx, anomalies)
+	if _, total, _ := store.ListEvents(ctx, EventFilter{}); total != 3 {
+		t.Fatalf("initial events = %d, want 3", total)
+	}
+
+	if err := service.SetInstanceAlertsEnabled(ctx, "inst-1", false); err != nil {
+		t.Fatalf("SetInstanceAlertsEnabled false: %v", err)
+	}
+	// Disabling resolves active incidents and skips pending deliveries immediately.
+	active := true
+	incidents, total, _ := store.ListIncidents(ctx, IncidentFilter{Active: &active})
+	if total != 1 || incidents[0].InstanceID != "inst-2" {
+		t.Fatalf("active incidents after disable = %d %+v", total, incidents)
+	}
+	inactive := false
+	_, resolvedTotal, _ := store.ListIncidents(ctx, IncidentFilter{Active: &inactive})
+	if resolvedTotal != 2 {
+		t.Fatalf("resolved incidents after disable = %d, want 2", resolvedTotal)
+	}
+
+	service.ProcessDue(ctx)
+	if side.calls != 1 || email.calls != 1 {
+		t.Fatalf("channel calls after disable = side:%d email:%d, want 1/1", side.calls, email.calls)
+	}
+	for _, sent := range append(side.sent, email.sent...) {
+		if sent.InstanceID != "inst-2" {
+			t.Fatalf("disabled instance delivery sent: %+v", sent)
+		}
+	}
+
+	// Later cycles with the same demo anomalies create no new events.
+	now = now.Add(time.Minute)
+	service.Evaluate(ctx, anomalies)
+	if _, total, _ := store.ListEvents(ctx, EventFilter{}); total != 3 {
+		t.Fatalf("events after disabled re-evaluate = %d, want 3", total)
+	}
+
+	// The persisted switch survives a service restart.
+	restarted := NewService(store, Options{
+		Now:      func() time.Time { return now },
+		Channels: []Channel{side, email},
+	})
+	restarted.Evaluate(ctx, anomalies)
+	if _, total, _ := store.ListEvents(ctx, EventFilter{}); total != 3 {
+		t.Fatalf("events after restart = %d, want 3", total)
+	}
+
+	// Re-enabling lets the next reconcile create events for active demo anomalies again.
+	if err := service.SetInstanceAlertsEnabled(ctx, "inst-1", true); err != nil {
+		t.Fatalf("SetInstanceAlertsEnabled true: %v", err)
+	}
+	service.Evaluate(ctx, anomalies)
+	if _, total, _ := store.ListEvents(ctx, EventFilter{InstanceID: "inst-1"}); total != 4 {
+		t.Fatalf("demo events after re-enable = %d, want 4", total)
+	}
+}
+
+func TestServiceEnvDisabledInstances(t *testing.T) {
+	now := time.Date(2026, 12, 17, 4, 0, 0, 0, time.UTC)
+	anomalies := instanceScopedAnomalies(now)
+	ctx := context.Background()
+
+	t.Run("by instance name", func(t *testing.T) {
+		store := newTestStore(t)
+		side := &fakeChannel{name: ChannelSideChat, configured: true}
+		service := NewService(store, Options{
+			Now:               func() time.Time { return now },
+			Channels:          []Channel{side},
+			DisabledInstances: []string{"ATELIER-DEMO"},
+		})
+		if got := service.EnvDisabledInstances(); len(got) != 1 || got[0] != "ATELIER-DEMO" {
+			t.Fatalf("EnvDisabledInstances = %v", got)
+		}
+		if !service.InstanceDisabledByEnv("inst-1", "atelier-demo") {
+			t.Fatal("InstanceDisabledByEnv by name = false")
+		}
+		service.Evaluate(ctx, anomalies)
+		if _, total, _ := store.ListEvents(ctx, EventFilter{InstanceID: "inst-1"}); total != 0 {
+			t.Fatalf("env-disabled events = %d, want 0", total)
+		}
+		if _, total, _ := store.ListIncidents(ctx, IncidentFilter{InstanceID: "inst-1"}); total != 0 {
+			t.Fatalf("env-disabled incidents = %d, want 0", total)
+		}
+		if _, total, _ := store.ListEvents(ctx, EventFilter{InstanceID: "inst-2"}); total != 1 {
+			t.Fatalf("prod events = %d, want 1", total)
+		}
+	})
+
+	t.Run("by instance id", func(t *testing.T) {
+		store := newTestStore(t)
+		service := NewService(store, Options{
+			Now:               func() time.Time { return now },
+			DisabledInstances: []string{"inst-1"},
+		})
+		service.Evaluate(ctx, anomalies)
+		if _, total, _ := store.ListEvents(ctx, EventFilter{InstanceID: "inst-1"}); total != 0 {
+			t.Fatalf("env-disabled events = %d, want 0", total)
+		}
+	})
+
+	t.Run("queued deliveries and incidents after restart", func(t *testing.T) {
+		store := newTestStore(t)
+		side := &fakeChannel{name: ChannelSideChat, configured: true}
+		email := &fakeChannel{name: ChannelEmail, configured: true}
+		before := NewService(store, Options{
+			Now:      func() time.Time { return now },
+			Channels: []Channel{side, email},
+		})
+		before.Evaluate(ctx, anomalies)
+		if _, total, _ := store.ListEvents(ctx, EventFilter{}); total != 3 {
+			t.Fatalf("events before env disable = %d, want 3", total)
+		}
+
+		after := NewService(store, Options{
+			Now:               func() time.Time { return now },
+			Channels:          []Channel{side, email},
+			DisabledInstances: []string{"atelier-demo"},
+		})
+		after.ProcessDue(ctx)
+		for _, sent := range append(side.sent, email.sent...) {
+			if sent.InstanceID != "inst-2" {
+				t.Fatalf("env-disabled delivery sent: %+v", sent)
+			}
+		}
+		if side.calls != 1 || email.calls != 1 {
+			t.Fatalf("channel calls = side:%d email:%d, want 1/1", side.calls, email.calls)
+		}
+		after.Evaluate(ctx, anomalies)
+		active := true
+		incidents, total, _ := store.ListIncidents(ctx, IncidentFilter{Active: &active})
+		if total != 1 || incidents[0].InstanceID != "inst-2" {
+			t.Fatalf("active incidents after env disable = %d %+v", total, incidents)
+		}
+		if _, total, _ := store.ListEvents(ctx, EventFilter{}); total != 3 {
+			t.Fatalf("events after env disable = %d, want 3", total)
+		}
+	})
+}
+
+type fakeInstanceDirectory struct {
+	views []instance.View
+	err   error
+}
+
+func (f fakeInstanceDirectory) List(ctx context.Context) ([]instance.View, error) {
+	return f.views, f.err
+}
+
+func TestHandlerAlertSettings(t *testing.T) {
+	store := newTestStore(t)
+	now := time.Date(2026, 12, 17, 4, 0, 0, 0, time.UTC)
+	side := &fakeChannel{name: ChannelSideChat, configured: true}
+	email := &fakeChannel{name: ChannelEmail, configured: true}
+	service := NewService(store, Options{
+		Now:      func() time.Time { return now },
+		Channels: []Channel{side, email},
+	})
+	ctx := context.Background()
+	service.Evaluate(ctx, instanceScopedAnomalies(now))
+
+	directory := fakeInstanceDirectory{views: []instance.View{
+		{ID: "inst-1", Name: "atelier-demo"},
+		{ID: "inst-2", Name: "prod"},
+	}}
+	refreshCalls := 0
+	mux := http.NewServeMux()
+	NewHandler(service, HandlerOptions{
+		Instances: directory,
+		Refresh:   func() { refreshCalls++ },
+	}).Register(mux)
+
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/alert-settings", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET alert-settings status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	var listed alertSettingsResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &listed); err != nil {
+		t.Fatalf("decode alert-settings: %v", err)
+	}
+	if listed.Total != 2 || len(listed.Instances) != 2 || listed.EnvDisabled == nil || len(listed.EnvDisabled) != 0 {
+		t.Fatalf("listed = %+v", listed)
+	}
+	for _, item := range listed.Instances {
+		if !item.AlertsEnabled || item.DisabledByEnv {
+			t.Fatalf("default item = %+v", item)
+		}
+	}
+
+	rec = httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPut, "/api/alert-settings/atelier-demo", strings.NewReader(`{"enabled":false}`))
+	req.Header.Set("Content-Type", "application/json")
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("PUT disable status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	var item alertSettingItem
+	if err := json.Unmarshal(rec.Body.Bytes(), &item); err != nil {
+		t.Fatalf("decode PUT item: %v", err)
+	}
+	if item.InstanceID != "inst-1" || item.InstanceName != "atelier-demo" || item.AlertsEnabled || item.DisabledByEnv {
+		t.Fatalf("PUT disable item = %+v", item)
+	}
+	if refreshCalls != 0 {
+		t.Fatalf("refreshCalls after disable = %d, want 0", refreshCalls)
+	}
+	active := true
+	incidents, total, _ := store.ListIncidents(ctx, IncidentFilter{Active: &active})
+	if total != 1 || incidents[0].InstanceID != "inst-2" {
+		t.Fatalf("active incidents after PUT disable = %d %+v", total, incidents)
+	}
+	tasks, _ := store.ListDueDeliveries(ctx, now, 50)
+	if len(tasks) != 2 {
+		t.Fatalf("pending deliveries after PUT disable = %d, want 2", len(tasks))
+	}
+
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPut, "/api/alert-settings/inst-1", strings.NewReader(`{"enabled":true}`))
+	req.Header.Set("Content-Type", "application/json")
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("PUT enable status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &item); err != nil {
+		t.Fatalf("decode PUT enable: %v", err)
+	}
+	if !item.AlertsEnabled || refreshCalls != 1 {
+		t.Fatalf("PUT enable item = %+v refreshCalls=%d", item, refreshCalls)
+	}
+
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPut, "/api/alert-settings/unknown", strings.NewReader(`{"enabled":false}`)))
+	if rec.Code != http.StatusNotFound || !strings.Contains(rec.Body.String(), "instance_not_found") {
+		t.Fatalf("PUT unknown = %d %s", rec.Code, rec.Body.String())
+	}
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPut, "/api/alert-settings/inst-1", strings.NewReader(`{}`)))
+	if rec.Code != http.StatusUnprocessableEntity || !strings.Contains(rec.Body.String(), "validation_failed") {
+		t.Fatalf("PUT missing enabled = %d %s", rec.Code, rec.Body.String())
+	}
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPut, "/api/alert-settings/inst-1", strings.NewReader(`{"enabled":false,"extra":1}`)))
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "invalid_json") {
+		t.Fatalf("PUT extra field = %d %s", rec.Code, rec.Body.String())
+	}
+
+	demoMux := http.NewServeMux()
+	NewHandler(service, HandlerOptions{DemoMode: true, Instances: directory}).Register(demoMux)
+	rec = httptest.NewRecorder()
+	demoMux.ServeHTTP(rec, httptest.NewRequest(http.MethodPut, "/api/alert-settings/inst-1", strings.NewReader(`{"enabled":false}`)))
+	if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "alert_settings_disabled_in_demo_mode") {
+		t.Fatalf("demo PUT = %d %s", rec.Code, rec.Body.String())
+	}
+
+	envService := NewService(store, Options{
+		Now:               func() time.Time { return now },
+		Channels:          []Channel{side, email},
+		DisabledInstances: []string{"atelier-demo"},
+	})
+	envMux := http.NewServeMux()
+	NewHandler(envService, HandlerOptions{Instances: directory}).Register(envMux)
+	rec = httptest.NewRecorder()
+	envMux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/alert-settings", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("env GET status = %d", rec.Code)
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &listed); err != nil {
+		t.Fatalf("decode env GET: %v", err)
+	}
+	if len(listed.EnvDisabled) != 1 || listed.EnvDisabled[0] != "atelier-demo" || listed.Instances[0].AlertsEnabled || !listed.Instances[0].DisabledByEnv {
+		t.Fatalf("env listed = %+v", listed)
+	}
+
+	rec = httptest.NewRecorder()
+	envMux.ServeHTTP(rec, httptest.NewRequest(http.MethodPut, "/api/alert-settings/inst-1", strings.NewReader(`{"enabled":true}`)))
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "instance_alerts_disabled_by_env") {
+		t.Fatalf("env PUT enable = %d %s", rec.Code, rec.Body.String())
+	}
+	rec = httptest.NewRecorder()
+	envMux.ServeHTTP(rec, httptest.NewRequest(http.MethodPut, "/api/alert-settings/inst-1", strings.NewReader(`{"enabled":false}`)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("env PUT disable = %d %s", rec.Code, rec.Body.String())
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &item); err != nil {
+		t.Fatalf("decode env PUT: %v", err)
+	}
+	if item.AlertsEnabled || !item.DisabledByEnv {
+		t.Fatalf("env PUT item = %+v", item)
 	}
 }

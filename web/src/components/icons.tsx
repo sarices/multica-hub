@@ -71,6 +71,16 @@ export function RuntimesIcon(props: IconProps) {
   )
 }
 
+export function AuditLogIcon(props: IconProps) {
+  return (
+    <IconBase {...props}>
+      <path d="M7 3h10a2 2 0 012 2v14a2 2 0 01-2 2H7a2 2 0 01-2-2V5a2 2 0 012-2z" />
+      <path d="M9 8h6M9 12h6M9 16h4" />
+      <path d="M15.5 16.5l1.2 1.2 2.3-2.5" />
+    </IconBase>
+  )
+}
+
 export function LayersIcon(props: IconProps) {
   return (
     <IconBase {...props}>

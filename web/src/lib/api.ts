@@ -157,12 +157,19 @@ export interface InstancesResponse {
 export class ApiError extends Error {
   status: number
   code: string
+  fields?: Record<string, string>
 
-  constructor(message: string, status = 0, code = 'request_failed') {
+  constructor(
+    message: string,
+    status = 0,
+    code = 'request_failed',
+    fields?: Record<string, string>,
+  ) {
     super(message)
     this.name = 'ApiError'
     this.status = status
     this.code = code
+    this.fields = fields
   }
 }
 
@@ -170,6 +177,7 @@ interface ErrorEnvelope {
   error?: {
     code?: string
     message?: string
+    fields?: Record<string, string>
   }
 }
 
@@ -206,6 +214,7 @@ export async function requestJson<T>(path: string, init: RequestInit = {}): Prom
   if (!response.ok) {
     let message = `接口返回 HTTP ${response.status}`
     let code = 'http_error'
+    let fields: Record<string, string> | undefined
     try {
       const payload = (await response.json()) as ErrorEnvelope
       if (payload.error?.message) {
@@ -214,13 +223,23 @@ export async function requestJson<T>(path: string, init: RequestInit = {}): Prom
       if (payload.error?.code) {
         code = payload.error.code
       }
+      const rawFields = payload.error?.fields
+      if (rawFields && typeof rawFields === 'object' && !Array.isArray(rawFields)) {
+        const normalized: Record<string, string> = {}
+        for (const [key, value] of Object.entries(rawFields)) {
+          normalized[key] = typeof value === 'string' ? value : String(value)
+        }
+        if (Object.keys(normalized).length > 0) {
+          fields = normalized
+        }
+      }
     } catch {
       // Keep the HTTP status fallback when the error body is not JSON.
     }
     if (response.status === 401 && !isAuthEndpoint(path)) {
       unauthorizedHandler?.()
     }
-    throw new ApiError(message, response.status, code)
+    throw new ApiError(message, response.status, code, fields)
   }
 
   try {

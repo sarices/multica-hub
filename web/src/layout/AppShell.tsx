@@ -5,7 +5,9 @@ import {
   AuditLogIcon,
   AutopilotIcon,
   InstancesIcon,
+  LayersIcon,
   LogoutIcon,
+  MembersIcon,
   OverviewIcon,
   RuntimesIcon,
   TasksIcon,
@@ -14,6 +16,8 @@ import {
 const navItems = [
   { to: '/', label: '总览', icon: OverviewIcon, match: 'exact' as const },
   { to: '/instances', label: '实例', icon: InstancesIcon, match: 'prefix' as const },
+  { to: '/workspaces', label: '工作区', icon: LayersIcon, match: 'prefix' as const },
+  { to: '/members', label: '成员', icon: MembersIcon, match: 'prefix' as const },
   { to: '/tasks', label: '任务', icon: TasksIcon, match: 'prefix' as const },
   { to: '/autopilot', label: 'Autopilot', icon: AutopilotIcon, match: 'prefix' as const },
   { to: '/runtimes', label: '运行时', icon: RuntimesIcon, match: 'prefix' as const },
@@ -79,8 +83,8 @@ export function AppShell({ children, demoMode, onLogout }: AppShellProps) {
 
         <div className="sidebar-foot">
           <span className="sidebar-kicker">CONTROL PLANE</span>
-          <p>只读控制台 · M1</p>
-          <span>数据每 60 秒自动同步</span>
+          <p>多实例管理控制台</p>
+          <span>读操作每 60 秒自动同步</span>
         </div>
 
         {!demoMode ? (

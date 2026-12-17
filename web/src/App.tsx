@@ -15,9 +15,20 @@ import { OverviewPage } from './pages/OverviewPage'
 import { AutopilotPage } from './pages/AutopilotPage'
 import { TasksPage } from './pages/TasksPage'
 import { RuntimesPage } from './pages/RuntimesPage'
+import { WorkspacesPage } from './pages/WorkspacesPage'
+import { MembersPage } from './pages/MembersPage'
 import { AuditLogsPage } from './pages/AuditLogsPage'
 
-const knownPaths = new Set(['/', '/instances', '/tasks', '/autopilot', '/runtimes', '/audit-logs'])
+const knownPaths = new Set([
+  '/',
+  '/instances',
+  '/workspaces',
+  '/members',
+  '/tasks',
+  '/autopilot',
+  '/runtimes',
+  '/audit-logs',
+])
 
 type AuthState =
   | { phase: 'loading' }
@@ -34,7 +45,7 @@ function toApiError(error: unknown): ApiError {
   return new ApiError('无法确认登录状态，请稍后重试', 0, 'unknown_error')
 }
 
-function AppRoutes() {
+function AppRoutes({ demoMode }: { demoMode: boolean }) {
   const { pathname, navigate } = useRouter()
 
   useEffect(() => {
@@ -48,10 +59,14 @@ function AppRoutes() {
       return <OverviewPage />
     case '/instances':
       return <InstancesPage />
+    case '/workspaces':
+      return <WorkspacesPage demoMode={demoMode} />
+    case '/members':
+      return <MembersPage demoMode={demoMode} />
     case '/tasks':
       return <TasksPage />
     case '/autopilot':
-      return <AutopilotPage />
+      return <AutopilotPage demoMode={demoMode} />
     case '/runtimes':
       return <RuntimesPage />
     case '/audit-logs':
@@ -148,7 +163,7 @@ function AuthGate() {
 
   return (
     <AppShell demoMode={auth.status.demo_mode} onLogout={handleLogout}>
-      <AppRoutes />
+      <AppRoutes demoMode={auth.status.demo_mode} />
     </AppShell>
   )
 }

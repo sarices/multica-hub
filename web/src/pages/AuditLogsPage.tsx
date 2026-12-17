@@ -32,7 +32,11 @@ class AuditQueryError extends ApiError {
   readonly queryKey: string
 
   constructor(error: ApiError, queryKey: string) {
-    super(error.message, error.status, error.code, error.fields)
+    super(error.message, error.status, error.code, {
+      fields: error.fields,
+      requestId: error.requestId,
+      retryAfterSeconds: error.retryAfterSeconds,
+    })
     this.name = 'AuditQueryError'
     this.queryKey = queryKey
   }

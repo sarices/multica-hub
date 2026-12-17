@@ -1,12 +1,16 @@
 package auth
 
 import (
+	"database/sql"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/sarices/multica-hub/backend/internal/database"
 )
 
 const testToken = "test-auth-token"
@@ -15,6 +19,7 @@ type testServer struct {
 	handler http.Handler
 	auth    *Handler
 	store   *SessionStore
+	db      *sql.DB
 }
 
 func newTestServer(t *testing.T, demoMode bool, now func() time.Time) *testServer {
@@ -25,6 +30,19 @@ func newTestServer(t *testing.T, demoMode bool, now func() time.Time) *testServe
 		store.now = now
 	}
 	authHandler := NewHandler(testToken, store, demoMode)
+	db, err := database.Open(filepath.Join(t.TempDir(), "hub.db"))
+	if err != nil {
+		t.Fatalf("database.Open: %v", err)
+	}
+	t.Cleanup(func() { db.Close() })
+	if err := database.Migrate(db); err != nil {
+		t.Fatalf("database.Migrate: %v", err)
+	}
+	lockoutStore, err := NewSQLiteLockoutStore(db)
+	if err != nil {
+		t.Fatalf("NewSQLiteLockoutStore: %v", err)
+	}
+	authHandler.ConfigureLockout(LockoutOptions{Store: lockoutStore, Now: now})
 
 	mux := http.NewServeMux()
 	authHandler.Register(mux)
@@ -52,6 +70,7 @@ func newTestServer(t *testing.T, demoMode bool, now func() time.Time) *testServe
 		handler: authHandler.Middleware(mux),
 		auth:    authHandler,
 		store:   store,
+		db:      db,
 	}
 }
 

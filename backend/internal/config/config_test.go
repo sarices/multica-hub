@@ -1,6 +1,7 @@
 package config
 
 import (
+	"net/netip"
 	"testing"
 	"time"
 )
@@ -242,6 +243,107 @@ func TestLoadAlertValidation(t *testing.T) {
 			}
 			if _, err := Load(); err == nil {
 				t.Fatalf("Load() accepted invalid config %s", tc.name)
+			}
+		})
+	}
+}
+
+func clearM6Env(t *testing.T) {
+	t.Helper()
+	for _, key := range []string{
+		"HUB_AUTH_LOCKOUT_MAX_FAILURES",
+		"HUB_AUTH_LOCKOUT_DURATION",
+		"HUB_AUTH_LOCKOUT_WINDOW",
+		"HUB_TRUSTED_PROXIES",
+		"HUB_AUTH_LOCKOUT_ALLOWLIST",
+		"HUB_AUDIT_RETENTION_DAYS",
+		"HUB_AUDIT_CLEANUP_INTERVAL",
+	} {
+		t.Setenv(key, "")
+	}
+}
+
+func TestLoadM6SecurityDefaults(t *testing.T) {
+	clearM6Env(t)
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load() error = %v", err)
+	}
+	if cfg.AuthLockout.MaxFailures != 5 {
+		t.Fatalf("MaxFailures = %d, want 5", cfg.AuthLockout.MaxFailures)
+	}
+	if cfg.AuthLockout.Duration != 15*time.Minute || cfg.AuthLockout.FailureWindow != 15*time.Minute {
+		t.Fatalf("lockout durations = %v / %v, want 15m / 15m", cfg.AuthLockout.Duration, cfg.AuthLockout.FailureWindow)
+	}
+	if len(cfg.AuthLockout.TrustedProxies) != 0 || len(cfg.AuthLockout.Allowlist) != 0 {
+		t.Fatalf("trusted/allowlist defaults = %v / %v, want empty", cfg.AuthLockout.TrustedProxies, cfg.AuthLockout.Allowlist)
+	}
+	if cfg.AuditRetention != 90*24*time.Hour {
+		t.Fatalf("AuditRetention = %v, want 90d", cfg.AuditRetention)
+	}
+	if cfg.AuditCleanupInterval != 24*time.Hour {
+		t.Fatalf("AuditCleanupInterval = %v, want 24h", cfg.AuditCleanupInterval)
+	}
+}
+
+func TestLoadM6SecurityCustomSettings(t *testing.T) {
+	clearM6Env(t)
+	t.Setenv("HUB_AUTH_LOCKOUT_MAX_FAILURES", "7")
+	t.Setenv("HUB_AUTH_LOCKOUT_DURATION", "30m")
+	t.Setenv("HUB_AUTH_LOCKOUT_WINDOW", "1h")
+	t.Setenv("HUB_TRUSTED_PROXIES", "10.0.0.0/8, 192.168.1.5, 2001:db8::/32")
+	t.Setenv("HUB_AUTH_LOCKOUT_ALLOWLIST", "203.0.113.9, 2001:db8:2::/48")
+	t.Setenv("HUB_AUDIT_RETENTION_DAYS", "30")
+	t.Setenv("HUB_AUDIT_CLEANUP_INTERVAL", "12h")
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load() error = %v", err)
+	}
+	if cfg.AuthLockout.MaxFailures != 7 || cfg.AuthLockout.Duration != 30*time.Minute || cfg.AuthLockout.FailureWindow != time.Hour {
+		t.Fatalf("AuthLockout = %+v", cfg.AuthLockout)
+	}
+	if len(cfg.AuthLockout.TrustedProxies) != 3 {
+		t.Fatalf("TrustedProxies = %v, want 3 entries", cfg.AuthLockout.TrustedProxies)
+	}
+	if cfg.AuthLockout.TrustedProxies[1] != netip.MustParsePrefix("192.168.1.5/32") {
+		t.Fatalf("TrustedProxies[1] = %v, want 192.168.1.5/32", cfg.AuthLockout.TrustedProxies[1])
+	}
+	if len(cfg.AuthLockout.Allowlist) != 2 || cfg.AuthLockout.Allowlist[0] != netip.MustParsePrefix("203.0.113.9/32") {
+		t.Fatalf("Allowlist = %v", cfg.AuthLockout.Allowlist)
+	}
+	if cfg.AuditRetention != 30*24*time.Hour {
+		t.Fatalf("AuditRetention = %v, want 30d", cfg.AuditRetention)
+	}
+	if cfg.AuditCleanupInterval != 12*time.Hour {
+		t.Fatalf("AuditCleanupInterval = %v, want 12h", cfg.AuditCleanupInterval)
+	}
+}
+
+func TestLoadM6SecurityValidation(t *testing.T) {
+	cases := []struct {
+		name string
+		key  string
+		val  string
+	}{
+		{name: "zero max failures", key: "HUB_AUTH_LOCKOUT_MAX_FAILURES", val: "0"},
+		{name: "non-numeric max failures", key: "HUB_AUTH_LOCKOUT_MAX_FAILURES", val: "many"},
+		{name: "zero lock duration", key: "HUB_AUTH_LOCKOUT_DURATION", val: "0s"},
+		{name: "invalid lock duration", key: "HUB_AUTH_LOCKOUT_DURATION", val: "forever"},
+		{name: "zero failure window", key: "HUB_AUTH_LOCKOUT_WINDOW", val: "0s"},
+		{name: "invalid trusted proxy", key: "HUB_TRUSTED_PROXIES", val: "10.0.0.0/33"},
+		{name: "invalid allowlist ip", key: "HUB_AUTH_LOCKOUT_ALLOWLIST", val: "not-an-ip"},
+		{name: "zero retention days", key: "HUB_AUDIT_RETENTION_DAYS", val: "0"},
+		{name: "non-numeric retention days", key: "HUB_AUDIT_RETENTION_DAYS", val: "ninety"},
+		{name: "zero cleanup interval", key: "HUB_AUDIT_CLEANUP_INTERVAL", val: "0s"},
+		{name: "invalid cleanup interval", key: "HUB_AUDIT_CLEANUP_INTERVAL", val: "daily"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			clearM6Env(t)
+			t.Setenv(tc.key, tc.val)
+			if _, err := Load(); err == nil {
+				t.Fatalf("Load() accepted invalid %s=%q", tc.key, tc.val)
 			}
 		})
 	}

@@ -4,9 +4,10 @@ Go backend for Multica Hub. It provides the **instance registry** (register and
 manage multiple self-hosted Multica instances, with API address, owner PAT,
 database connection, and Multica version), the 60-second polling cache with
 anomaly detection, the **read-only dashboard query API (M1-5)**, the
-**management write proxy + audit log (M3)**, **alerting (M4)**, and
-**site-wide account management (P1)**, plus **global search and CSV export
-(M5)**.
+**management write proxy + audit log (M3)**, **alerting (M4)**,
+**site-wide account management (P1)**, **global search and CSV export (M5)**,
+and **M6 security hardening** (per-IP login failure lockout and 90-day audit
+log retention).
 
 ## Security model
 
@@ -44,6 +45,13 @@ anomaly detection, the **read-only dashboard query API (M1-5)**, the
 | `HUB_STATIC_DIR` | (empty) | Built frontend directory served with SPA fallback when set |
 | `HUB_DEMO_MODE` | `false` | Demo mode skips login for all routes; management write routes are hard-rejected with `403` |
 | `HUB_AUTH_TOKEN` | (empty) | Fixed login token; empty generates `<HUB_DATA_DIR>/auth-token` (0600) on first start |
+| `HUB_AUTH_LOCKOUT_MAX_FAILURES` | `5` | Consecutive failed logins from one client IP before that IP is locked (positive int; login mode only) |
+| `HUB_AUTH_LOCKOUT_DURATION` | `15m` | Login lockout duration (positive Go duration) |
+| `HUB_AUTH_LOCKOUT_WINDOW` | `15m` | Idle window after which consecutive failures reset to zero (positive Go duration) |
+| `HUB_TRUSTED_PROXIES` | (empty) | Comma-separated proxy IPs/CIDRs; `X-Forwarded-For` is trusted only from these peers (right-to-left untrusted lookup) |
+| `HUB_AUTH_LOCKOUT_ALLOWLIST` | (empty) | Comma-separated admin IPs/CIDRs exempt from login failure counting and lockout |
+| `HUB_AUDIT_RETENTION_DAYS` | `90` | Audit log retention in days (positive int); older rows are purged |
+| `HUB_AUDIT_CLEANUP_INTERVAL` | `24h` | Audit retention cleanup interval (positive Go duration); cleanup also runs once at startup |
 | `HUB_POLL_INTERVAL` | `60s` | Dashboard snapshot polling interval (positive Go duration) |
 | `HUB_REQUEST_TIMEOUT` | `15s` | Upstream Multica API/DB request timeout (positive Go duration) |
 | `HUB_STALE_TASK_THRESHOLD` | `24h` | `in_progress`/`blocked` tasks untouched longer than this are reported as `task_stale` |
@@ -99,6 +107,36 @@ and SPA routes remain reachable so the frontend can render its login page.
   out.
 - The cookie gets `Secure` only for HTTPS requests (`X-Forwarded-Proto: https`
   or direct TLS), keeping plain HTTP Tailscale access working.
+- Login failure lockout (login mode only; demo mode skips login and lockout):
+  five consecutive failed logins from one client IP lock that IP for 15
+  minutes. Failure counts and lock deadlines are persisted in the Hub SQLite
+  `login_lockouts` table so restarts keep the lock; a successful login clears
+  the counter. While locked, every login attempt (including the correct token)
+  returns `429` with `Retry-After` (remaining seconds) and:
+
+  ```json
+  {
+    "error": {
+      "code": "login_locked",
+      "message": "登录失败次数过多，请在 14 分 59 秒后重试",
+      "fields": {
+        "retry_after_seconds": "899",
+        "locked_until": "2026-12-17T10:15:00Z"
+      }
+    }
+  }
+  ```
+
+  After the lock expires the counter starts from zero again. Failures older
+  than `HUB_AUTH_LOCKOUT_WINDOW` (default 15m) also reset the counter.
+- Lockout is keyed per client IP (not per token) so one source cannot lock the
+  administrator out. The connection peer is authoritative unless it is listed
+  in `HUB_TRUSTED_PROXIES`; then `X-Forwarded-For` is walked right-to-left to
+  the first untrusted address, so spoofed leftmost entries cannot rotate the
+  key and clients behind one reverse proxy remain independent. IPv6 addresses
+  are bucketed by `/64` so privacy-address rotation does not bypass the lock.
+  `HUB_AUTH_LOCKOUT_ALLOWLIST` explicitly exempts break-glass admin IPs, and
+  already-authenticated sessions stay valid while an IP is locked.
 
 ## Instance registry REST API
 
@@ -598,9 +636,40 @@ Upstream errors include `error.fields.upstream_status` and, when present,
 
 Response: `200 {"entries":[…],"total":N,"limit":L,"offset":O}`; `entries` is
 always an array. Invalid filters/pagination return `400 invalid_query` with
-`error.fields`. The audit table is append-only: SQLite triggers reject any
-`DELETE` and any update of a terminal row; only `pending -> terminal`
-transitions are allowed. There are no mutation endpoints for the audit log.
+`error.fields`. The audit table is append-only: SQLite triggers reject updates
+of terminal rows and reject every `DELETE` except inside a retention cleanup
+transaction for rows older than the retention cutoff; only
+`pending -> terminal` transitions are allowed. There are no mutation
+endpoints for the audit log.
+
+### Audit retention (M6)
+
+Audit rows are kept for `HUB_AUDIT_RETENTION_DAYS` (default 90 days). Cleanup
+runs synchronously at startup and then every `HUB_AUDIT_CLEANUP_INTERVAL`
+(default 24h), deleting only rows with `started_at` strictly older than
+`now - retention`; rows inside the retention window are untouched and audit
+filtering/pagination are unchanged. Cleanup itself never writes an audit row.
+Each run logs its result at startup/scheduled runs and persists the latest
+result in SQLite (`audit_retention_state`), so it survives restarts.
+
+`GET /api/audit-logs/retention` returns the latest cleanup result:
+
+```json
+{
+  "retention_days": 90,
+  "retention_seconds": 7776000,
+  "cleanup_interval_seconds": 86400,
+  "last_run_at": "2026-12-17T10:00:00Z",
+  "last_cutoff": "2026-09-18T10:00:00Z",
+  "last_deleted": 12,
+  "last_duration_ms": 3,
+  "last_error": "",
+  "next_run_at": "2026-12-18T10:00:00Z"
+}
+```
+
+`last_error` is empty on success; `last_run_at`/`last_cutoff` are empty only
+before the first cleanup (which normally runs at startup).
 
 ## Alerting (M4)
 

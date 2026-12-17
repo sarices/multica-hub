@@ -78,6 +78,9 @@ type Options struct {
 	// Refresh is called after a successful write to trigger an immediate
 	// snapshot refresh for the instance. It must not block the response.
 	Refresh func()
+	// Retention exposes the latest audit retention cleanup result via
+	// GET /api/audit-logs/retention. Nil means the endpoint is unavailable.
+	Retention AuditRetentionProvider
 }
 
 // Handler serves the management write proxy and audit query endpoints.
@@ -90,6 +93,7 @@ type Handler struct {
 	demoMode       bool
 	clientFactory  func(cfg multica.Config) (UpstreamClient, error)
 	refresh        func()
+	retention      AuditRetentionProvider
 }
 
 // NewHandler creates a management Handler. A nil logger falls back to
@@ -118,6 +122,7 @@ func NewHandler(instances InstanceProvider, audit AuditStore, opts Options) *Han
 		demoMode:       opts.DemoMode,
 		clientFactory:  opts.ClientFactory,
 		refresh:        opts.Refresh,
+		retention:      opts.Retention,
 	}
 }
 
@@ -128,6 +133,7 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	mux.HandleFunc("PATCH /api/instances/{instanceId}/workspaces/{workspaceId}/members/{memberId}", h.handleChangeRole)
 	mux.HandleFunc("POST /api/instances/{instanceId}/workspaces/{workspaceId}/autopilots/{autopilotId}/trigger", h.handleTriggerAutopilot)
 	mux.HandleFunc("GET /api/audit-logs", h.handleListAudit)
+	mux.HandleFunc("GET /api/audit-logs/retention", h.handleAuditRetention)
 }
 
 func (h *Handler) handleDeleteWorkspace(w http.ResponseWriter, r *http.Request) {
@@ -386,6 +392,37 @@ func (h *Handler) handleListAudit(w http.ResponseWriter, r *http.Request) {
 		Limit:   filter.Limit,
 		Offset:  filter.Offset,
 	})
+}
+
+func (h *Handler) handleAuditRetention(w http.ResponseWriter, r *http.Request) {
+	if h.retention == nil {
+		httpx.WriteError(w, http.StatusNotFound, "not_found", "audit retention status is not configured", nil)
+		return
+	}
+	status, err := h.retention.Status(r.Context())
+	if err != nil {
+		h.logger.Printf("management: read audit retention status: %v", err)
+		httpx.WriteError(w, http.StatusInternalServerError, "internal_error", "internal server error", nil)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, auditRetentionResponse{
+		RetentionDays:          int64(status.Retention / (24 * time.Hour)),
+		RetentionSeconds:       int64(status.Retention / time.Second),
+		CleanupIntervalSeconds: int64(status.Interval / time.Second),
+		LastRunAt:              formatRetentionResponseTime(status.LastRunAt),
+		LastCutoff:             formatRetentionResponseTime(status.LastCutoff),
+		LastDeleted:            status.LastDeleted,
+		LastDurationMs:         status.LastDurationMs,
+		LastError:              status.LastError,
+		NextRunAt:              formatRetentionResponseTime(status.NextRunAt),
+	})
+}
+
+func formatRetentionResponseTime(t time.Time) string {
+	if t.IsZero() {
+		return ""
+	}
+	return t.UTC().Format(time.RFC3339)
 }
 
 func (h *Handler) startWrite(w http.ResponseWriter) (string, bool) {

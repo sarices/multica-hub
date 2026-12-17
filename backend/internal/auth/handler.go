@@ -3,8 +3,12 @@ package auth
 import (
 	"crypto/sha256"
 	"crypto/subtle"
+	"fmt"
 	"log"
+	"math"
 	"net/http"
+	"net/netip"
+	"strconv"
 	"strings"
 	"time"
 
@@ -18,6 +22,17 @@ type Handler struct {
 	sessions  *SessionStore
 	demoMode  bool
 	logger    *log.Logger
+	lockout   *lockoutSettings
+}
+
+type lockoutSettings struct {
+	store          LockoutStore
+	maxFailures    int
+	lockDuration   time.Duration
+	failureWindow  time.Duration
+	trustedProxies []netip.Prefix
+	allowlist      []netip.Prefix
+	now            func() time.Time
 }
 
 // NewHandler creates an auth Handler. A nil sessions store uses the default
@@ -38,6 +53,38 @@ func NewHandler(token string, sessions *SessionStore, demoMode bool) *Handler {
 func (h *Handler) SetLogger(logger *log.Logger) {
 	if logger != nil {
 		h.logger = logger
+	}
+}
+
+// ConfigureLockout enables per-IP login failure lockout. A nil Store disables
+// lockout (tests that only exercise session auth leave it unconfigured); the
+// server always passes the SQLite-backed store. Demo mode never enforces
+// lockout because it skips login entirely.
+func (h *Handler) ConfigureLockout(opts LockoutOptions) {
+	if opts.Store == nil {
+		h.lockout = nil
+		return
+	}
+	if opts.MaxFailures <= 0 {
+		opts.MaxFailures = defaultMaxFailures
+	}
+	if opts.LockDuration <= 0 {
+		opts.LockDuration = defaultLockDuration
+	}
+	if opts.FailureWindow <= 0 {
+		opts.FailureWindow = opts.LockDuration
+	}
+	if opts.Now == nil {
+		opts.Now = func() time.Time { return time.Now().UTC() }
+	}
+	h.lockout = &lockoutSettings{
+		store:          opts.Store,
+		maxFailures:    opts.MaxFailures,
+		lockDuration:   opts.LockDuration,
+		failureWindow:  opts.FailureWindow,
+		trustedProxies: append([]netip.Prefix(nil), opts.TrustedProxies...),
+		allowlist:      append([]netip.Prefix(nil), opts.Allowlist...),
+		now:            opts.Now,
 	}
 }
 
@@ -87,9 +134,49 @@ func (h *Handler) handleLogin(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, status, code, message, nil)
 		return
 	}
+
+	var lockKey string
+	var lockNow time.Time
+	lockEnabled := false
+	if h.lockout != nil && h.lockout.store != nil && !h.demoMode {
+		lockNow = h.lockout.now().UTC()
+		addr := resolveClientAddr(r, h.lockout.trustedProxies)
+		if !addrInPrefixes(addr, h.lockout.allowlist) {
+			lockKey = lockoutKey(addr)
+			lockEnabled = true
+			status, err := h.lockout.store.Status(r.Context(), lockKey, lockNow)
+			if err != nil {
+				h.logger.Printf("auth: read login lockout failed: %v", err)
+				httpx.WriteError(w, http.StatusInternalServerError, "internal_error", "internal server error", nil)
+				return
+			}
+			if status.Locked {
+				h.writeLockedError(w, lockNow, status)
+				return
+			}
+		}
+	}
+
 	if !h.matchesToken(input.Token) {
+		if lockEnabled {
+			if _, err := h.lockout.store.RecordFailure(
+				r.Context(),
+				lockKey,
+				lockNow,
+				h.lockout.maxFailures,
+				h.lockout.lockDuration,
+				h.lockout.failureWindow,
+			); err != nil {
+				h.logger.Printf("auth: record login failure failed: %v", err)
+			}
+		}
 		httpx.WriteError(w, http.StatusUnauthorized, "invalid_token", "invalid token", nil)
 		return
+	}
+	if lockEnabled {
+		if err := h.lockout.store.Clear(r.Context(), lockKey); err != nil {
+			h.logger.Printf("auth: clear login failures failed: %v", err)
+		}
 	}
 	sessionID, expires, err := h.sessions.Create()
 	if err != nil {
@@ -102,6 +189,25 @@ func (h *Handler) handleLogin(w http.ResponseWriter, r *http.Request) {
 		Authenticated: true,
 		DemoMode:      h.demoMode,
 	})
+}
+
+func (h *Handler) writeLockedError(w http.ResponseWriter, now time.Time, status LockoutStatus) {
+	remaining := status.Remaining(now)
+	seconds := int64(math.Ceil(remaining.Seconds()))
+	if seconds < 1 {
+		seconds = 1
+	}
+	w.Header().Set("Retry-After", strconv.FormatInt(seconds, 10))
+	httpx.WriteError(
+		w,
+		http.StatusTooManyRequests,
+		"login_locked",
+		fmt.Sprintf("登录失败次数过多，请在 %s后重试", formatRemaining(remaining)),
+		map[string]string{
+			"retry_after_seconds": strconv.FormatInt(seconds, 10),
+			"locked_until":        status.LockedUntil.UTC().Format(time.RFC3339),
+		},
+	)
 }
 
 func (h *Handler) handleLogout(w http.ResponseWriter, r *http.Request) {

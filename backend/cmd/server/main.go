@@ -68,6 +68,19 @@ func run() int {
 	}
 	authHandler := auth.NewHandler(authToken, auth.NewSessionStore(auth.SessionTTL), cfg.DemoMode)
 	authHandler.SetLogger(stdLogger)
+	lockoutStore, err := auth.NewSQLiteLockoutStore(db)
+	if err != nil {
+		logger.Error("failed to initialize login lockout store", "error", err)
+		return 1
+	}
+	authHandler.ConfigureLockout(auth.LockoutOptions{
+		Store:          lockoutStore,
+		MaxFailures:    cfg.AuthLockout.MaxFailures,
+		LockDuration:   cfg.AuthLockout.Duration,
+		FailureWindow:  cfg.AuthLockout.FailureWindow,
+		TrustedProxies: cfg.AuthLockout.TrustedProxies,
+		Allowlist:      cfg.AuthLockout.Allowlist,
+	})
 
 	service := instance.NewService(instance.NewStore(db), cipher)
 	targets := poller.TargetSourceFunc(func(ctx context.Context) ([]poller.Target, error) {
@@ -154,6 +167,33 @@ func run() int {
 	if recovered > 0 {
 		logger.Warn("marked stale pending audit entries as unknown", "count", recovered)
 	}
+	retentionService, err := management.NewRetentionService(auditStore, management.RetentionOptions{
+		Retention: cfg.AuditRetention,
+		Interval:  cfg.AuditCleanupInterval,
+		Logger:    stdLogger,
+	})
+	if err != nil {
+		logger.Error("failed to initialize audit retention service", "error", err)
+		return 1
+	}
+	cleanupCtx, cancelCleanup := context.WithTimeout(context.Background(), 30*time.Second)
+	cleanupResult, cleanupErr := retentionService.Cleanup(cleanupCtx, time.Now().UTC())
+	cancelCleanup()
+	if cleanupErr != nil {
+		logger.Warn(
+			"audit retention cleanup failed at startup",
+			"error", cleanupErr,
+			"retention", cfg.AuditRetention.String(),
+		)
+	} else {
+		logger.Info(
+			"audit retention cleanup completed",
+			"deleted", cleanupResult.Deleted,
+			"cutoff", cleanupResult.Cutoff.UTC().Format(time.RFC3339),
+			"retention", cfg.AuditRetention.String(),
+			"duration_ms", cleanupResult.DurationMs,
+		)
+	}
 
 	instanceHandler := instance.NewHandler(service, stdLogger)
 	queryHandler := api.NewHandler(service, pollService, fetcher, api.Options{
@@ -165,6 +205,7 @@ func run() int {
 		RequestTimeout: cfg.RequestTimeout,
 		DemoMode:       cfg.DemoMode,
 		Refresh:        pollService.TriggerRefresh,
+		Retention:      retentionService,
 	})
 	accountsHandler := accounts.NewHandler(service, accounts.Options{
 		Logger:         stdLogger,
@@ -241,6 +282,11 @@ func run() int {
 		defer close(alertDone)
 		alertService.Run(signalCtx)
 	}()
+	retentionDone := make(chan struct{})
+	go func() {
+		defer close(retentionDone)
+		retentionService.Run(signalCtx)
+	}()
 
 	serverErr := make(chan error, 1)
 	go func() {
@@ -252,6 +298,10 @@ func run() int {
 			"data_dir", cfg.DataDir,
 			"poll_interval", cfg.PollInterval.String(),
 			"demo_mode", cfg.DemoMode,
+			"auth_lockout_max_failures", cfg.AuthLockout.MaxFailures,
+			"auth_lockout_duration", cfg.AuthLockout.Duration.String(),
+			"audit_retention", cfg.AuditRetention.String(),
+			"audit_cleanup_interval", cfg.AuditCleanupInterval.String(),
 		)
 		serverErr <- server.ListenAndServe()
 	}()
@@ -280,6 +330,10 @@ func run() int {
 	}
 	select {
 	case <-alertDone:
+	case <-time.After(2 * time.Second):
+	}
+	select {
+	case <-retentionDone:
 	case <-time.After(2 * time.Second):
 	}
 	if exitCode == 0 {

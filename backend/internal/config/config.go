@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net"
 	"net/mail"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -16,6 +17,30 @@ const defaultAddr = "0.0.0.0:8080"
 
 // DefaultStaleTaskThreshold marks in_progress/blocked tasks as stuck after 24h.
 const DefaultStaleTaskThreshold = 24 * time.Hour
+
+const (
+	// DefaultAuthMaxFailures is the number of consecutive failed logins from
+	// one client IP before that IP is locked.
+	DefaultAuthMaxFailures = 5
+	// DefaultAuthLockDuration is how long a locked client IP stays rejected.
+	DefaultAuthLockDuration = 15 * time.Minute
+	// DefaultAuthFailureWindow is the idle window after which consecutive
+	// failed logins are counted from zero again.
+	DefaultAuthFailureWindow = 15 * time.Minute
+	// DefaultAuditRetentionDays is how many days audit log rows are kept.
+	DefaultAuditRetentionDays = 90
+	// DefaultAuditCleanupInterval is how often expired audit rows are purged.
+	DefaultAuditCleanupInterval = 24 * time.Hour
+)
+
+// AuthLockoutConfig tunes per-IP login failure lockout.
+type AuthLockoutConfig struct {
+	MaxFailures    int
+	Duration       time.Duration
+	FailureWindow  time.Duration
+	TrustedProxies []netip.Prefix
+	Allowlist      []netip.Prefix
+}
 
 // SideChatConfig configures the Multica chat channel used for alert delivery.
 type SideChatConfig struct {
@@ -80,19 +105,22 @@ type AlertConfig struct {
 
 // Config holds runtime configuration loaded from environment variables.
 type Config struct {
-	Addr               string
-	DataDir            string
-	DBPath             string
-	EncryptionKey      string
-	EncryptionKeyFile  string
-	CORSOrigins        []string
-	StaticDir          string
-	PollInterval       time.Duration
-	RequestTimeout     time.Duration
-	DemoMode           bool
-	AuthToken          string
-	StaleTaskThreshold time.Duration
-	Alerts             AlertConfig
+	Addr                 string
+	DataDir              string
+	DBPath               string
+	EncryptionKey        string
+	EncryptionKeyFile    string
+	CORSOrigins          []string
+	StaticDir            string
+	PollInterval         time.Duration
+	RequestTimeout       time.Duration
+	DemoMode             bool
+	AuthToken            string
+	AuthLockout          AuthLockoutConfig
+	AuditRetention       time.Duration
+	AuditCleanupInterval time.Duration
+	StaleTaskThreshold   time.Duration
+	Alerts               AlertConfig
 }
 
 // Load reads configuration from the process environment.
@@ -104,17 +132,24 @@ func Load() (Config, error) {
 
 	dataDir := envOr("HUB_DATA_DIR", "./data")
 	cfg := Config{
-		Addr:               addr,
-		DataDir:            dataDir,
-		DBPath:             envOr("HUB_DB_PATH", filepath.Join(dataDir, "multica-hub.db")),
-		EncryptionKey:      strings.TrimSpace(os.Getenv("HUB_ENCRYPTION_KEY")),
-		EncryptionKeyFile:  strings.TrimSpace(os.Getenv("HUB_ENCRYPTION_KEY_FILE")),
-		CORSOrigins:        splitCSV(envOr("HUB_CORS_ORIGINS", "*")),
-		StaticDir:          strings.TrimSpace(os.Getenv("HUB_STATIC_DIR")),
-		PollInterval:       60 * time.Second,
-		RequestTimeout:     15 * time.Second,
-		AuthToken:          strings.TrimSpace(os.Getenv("HUB_AUTH_TOKEN")),
-		StaleTaskThreshold: DefaultStaleTaskThreshold,
+		Addr:              addr,
+		DataDir:           dataDir,
+		DBPath:            envOr("HUB_DB_PATH", filepath.Join(dataDir, "multica-hub.db")),
+		EncryptionKey:     strings.TrimSpace(os.Getenv("HUB_ENCRYPTION_KEY")),
+		EncryptionKeyFile: strings.TrimSpace(os.Getenv("HUB_ENCRYPTION_KEY_FILE")),
+		CORSOrigins:       splitCSV(envOr("HUB_CORS_ORIGINS", "*")),
+		StaticDir:         strings.TrimSpace(os.Getenv("HUB_STATIC_DIR")),
+		PollInterval:      60 * time.Second,
+		RequestTimeout:    15 * time.Second,
+		AuthToken:         strings.TrimSpace(os.Getenv("HUB_AUTH_TOKEN")),
+		AuthLockout: AuthLockoutConfig{
+			MaxFailures:   DefaultAuthMaxFailures,
+			Duration:      DefaultAuthLockDuration,
+			FailureWindow: DefaultAuthFailureWindow,
+		},
+		AuditRetention:       time.Duration(DefaultAuditRetentionDays) * 24 * time.Hour,
+		AuditCleanupInterval: DefaultAuditCleanupInterval,
+		StaleTaskThreshold:   DefaultStaleTaskThreshold,
 	}
 	if cfg.EncryptionKeyFile == "" {
 		cfg.EncryptionKeyFile = filepath.Join(dataDir, "master.key")
@@ -147,6 +182,25 @@ func Load() (Config, error) {
 		}
 		cfg.StaleTaskThreshold = parsed
 	}
+	authLockout, err := loadAuthLockoutConfig(cfg.AuthLockout)
+	if err != nil {
+		return Config{}, err
+	}
+	cfg.AuthLockout = authLockout
+	if raw := strings.TrimSpace(os.Getenv("HUB_AUDIT_RETENTION_DAYS")); raw != "" {
+		days, err := strconv.Atoi(raw)
+		if err != nil || days <= 0 {
+			return Config{}, fmt.Errorf("HUB_AUDIT_RETENTION_DAYS must be a positive integer, got %q", raw)
+		}
+		cfg.AuditRetention = time.Duration(days) * 24 * time.Hour
+	}
+	if raw := strings.TrimSpace(os.Getenv("HUB_AUDIT_CLEANUP_INTERVAL")); raw != "" {
+		parsed, err := time.ParseDuration(raw)
+		if err != nil || parsed <= 0 {
+			return Config{}, fmt.Errorf("HUB_AUDIT_CLEANUP_INTERVAL must be a positive duration, got %q", raw)
+		}
+		cfg.AuditCleanupInterval = parsed
+	}
 	alerts, err := loadAlertConfig()
 	if err != nil {
 		return Config{}, err
@@ -157,6 +211,67 @@ func Load() (Config, error) {
 		return Config{}, fmt.Errorf("HUB_DB_PATH must not be empty")
 	}
 	return cfg, nil
+}
+
+func loadAuthLockoutConfig(base AuthLockoutConfig) (AuthLockoutConfig, error) {
+	out := base
+	if raw := strings.TrimSpace(os.Getenv("HUB_AUTH_LOCKOUT_MAX_FAILURES")); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n <= 0 {
+			return AuthLockoutConfig{}, fmt.Errorf("HUB_AUTH_LOCKOUT_MAX_FAILURES must be a positive integer, got %q", raw)
+		}
+		out.MaxFailures = n
+	}
+	if raw := strings.TrimSpace(os.Getenv("HUB_AUTH_LOCKOUT_DURATION")); raw != "" {
+		parsed, err := time.ParseDuration(raw)
+		if err != nil || parsed <= 0 {
+			return AuthLockoutConfig{}, fmt.Errorf("HUB_AUTH_LOCKOUT_DURATION must be a positive duration, got %q", raw)
+		}
+		out.Duration = parsed
+	}
+	if raw := strings.TrimSpace(os.Getenv("HUB_AUTH_LOCKOUT_WINDOW")); raw != "" {
+		parsed, err := time.ParseDuration(raw)
+		if err != nil || parsed <= 0 {
+			return AuthLockoutConfig{}, fmt.Errorf("HUB_AUTH_LOCKOUT_WINDOW must be a positive duration, got %q", raw)
+		}
+		out.FailureWindow = parsed
+	}
+	trusted, err := parseIPPrefixes(os.Getenv("HUB_TRUSTED_PROXIES"))
+	if err != nil {
+		return AuthLockoutConfig{}, fmt.Errorf("HUB_TRUSTED_PROXIES: %w", err)
+	}
+	out.TrustedProxies = trusted
+	allowlist, err := parseIPPrefixes(os.Getenv("HUB_AUTH_LOCKOUT_ALLOWLIST"))
+	if err != nil {
+		return AuthLockoutConfig{}, fmt.Errorf("HUB_AUTH_LOCKOUT_ALLOWLIST: %w", err)
+	}
+	out.Allowlist = allowlist
+	return out, nil
+}
+
+func parseIPPrefixes(raw string) ([]netip.Prefix, error) {
+	parts := splitCSV(raw)
+	if len(parts) == 0 {
+		return nil, nil
+	}
+	out := make([]netip.Prefix, 0, len(parts))
+	for _, part := range parts {
+		if strings.Contains(part, "/") {
+			prefix, err := netip.ParsePrefix(part)
+			if err != nil {
+				return nil, fmt.Errorf("invalid CIDR %q", part)
+			}
+			out = append(out, prefix.Masked())
+			continue
+		}
+		addr, err := netip.ParseAddr(part)
+		if err != nil {
+			return nil, fmt.Errorf("invalid IP address %q", part)
+		}
+		addr = addr.Unmap()
+		out = append(out, netip.PrefixFrom(addr, addr.BitLen()))
+	}
+	return out, nil
 }
 
 func loadAlertConfig() (AlertConfig, error) {

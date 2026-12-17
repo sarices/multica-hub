@@ -111,3 +111,15 @@ type auditListResponse struct {
 	Limit   int          `json:"limit"`
 	Offset  int          `json:"offset"`
 }
+
+type auditRetentionResponse struct {
+	RetentionDays          int64  `json:"retention_days"`
+	RetentionSeconds       int64  `json:"retention_seconds"`
+	CleanupIntervalSeconds int64  `json:"cleanup_interval_seconds"`
+	LastRunAt              string `json:"last_run_at"`
+	LastCutoff             string `json:"last_cutoff"`
+	LastDeleted            int64  `json:"last_deleted"`
+	LastDurationMs         int64  `json:"last_duration_ms"`
+	LastError              string `json:"last_error"`
+	NextRunAt              string `json:"next_run_at"`
+}

@@ -2,7 +2,7 @@
 
 面向自建 Multica 实例的独立多实例管理后台。仓库采用 `backend/` + `web/` 的 monorepo 结构：后端使用 Go，前端使用 React + Vite。
 
-当前后端提供健康检查、实例注册表、60 秒轮询缓存（含异常检测）、只读的仪表盘查询 API（总览 / 实例 / 任务 / autopilot 运行 / 运行时等）、token 登录认证、M3 管理写操作代理与审计日志（删工作区 / 移除成员 / 改角色 / 重触发 autopilot）、M4 异常告警（side chat + 邮件，卡住阈值默认 24h）、P1 全站账号管理（跨实例账号列表、改角色 / 移除成员复用 M3 接口、账号软删除），以及 M5 全局搜索与任务 / Autopilot 运行记录 CSV 导出接口。非 demo 模式请使用强 token 并优先通过 HTTPS 访问。
+当前后端提供健康检查、实例注册表、60 秒轮询缓存（含异常检测）、只读的仪表盘查询 API（总览 / 实例 / 任务 / autopilot 运行 / 运行时等）、token 登录认证、M3 管理写操作代理与审计日志（删工作区 / 移除成员 / 改角色 / 重触发 autopilot）、M4 异常告警（side chat + 邮件，卡住阈值默认 24h）、P1 全站账号管理（跨实例账号列表、改角色 / 移除成员复用 M3 接口、账号软删除）、M5 全局搜索与任务 / Autopilot 运行记录 CSV 导出接口，以及 M6 安全加固（登录失败按 IP 锁定、审计日志默认保留 90 天并自动清理）。非 demo 模式请使用强 token 并优先通过 HTTPS 访问。
 
 ## 目录结构
 
@@ -198,6 +198,13 @@ gh workflow run deploy-atelier.yml -R sarices/multica-hub --ref main
 | `HUB_STATIC_DIR` | 空 | 前端构建产物目录；为空时仅提供 API |
 | `HUB_DEMO_MODE` | `false` | `true` 时跳过登录（demo 模式，且 M3 写接口固定返回 403）；`false` 时除 `/api/health` 与 `/api/auth/login` 外的 `/api/*` 都需要登录 |
 | `HUB_AUTH_TOKEN` | 空 | 登录 token；为空时首次启动自动生成 32 字节随机 token，保存到 `<HUB_DATA_DIR>/auth-token`（0600）并在日志中打印一次 |
+| `HUB_AUTH_LOCKOUT_MAX_FAILURES` | `5` | 同一客户端 IP 连续登录失败多少次后锁定（正整数；仅非 demo 登录模式生效） |
+| `HUB_AUTH_LOCKOUT_DURATION` | `15m` | 登录失败锁定持续时间（正 Go duration） |
+| `HUB_AUTH_LOCKOUT_WINDOW` | `15m` | 连续失败计数窗口：距上次失败超过该时长后计数从 0 重新开始（正 Go duration） |
+| `HUB_TRUSTED_PROXIES` | 空 | 受信代理 IP / CIDR，逗号分隔；仅当连接对端命中该列表时才信任 `X-Forwarded-For`（从右向左取第一个非受信地址） |
+| `HUB_AUTH_LOCKOUT_ALLOWLIST` | 空 | 免锁定管理员 IP / CIDR，逗号分隔（应急豁免，命中时不计失败也不锁定） |
+| `HUB_AUDIT_RETENTION_DAYS` | `90` | 审计日志保留天数（正整数）；超过该天数的行会被清理 |
+| `HUB_AUDIT_CLEANUP_INTERVAL` | `24h` | 审计日志清理周期（正 Go duration）；启动时先清理一次，之后按周期执行 |
 | `HUB_POLL_INTERVAL` | `60s` | 仪表盘快照轮询间隔（正 Go duration） |
 | `HUB_REQUEST_TIMEOUT` | `15s` | 上游 Multica API / 数据库请求超时（正 Go duration） |
 | `HUB_STALE_TASK_THRESHOLD` | `24h` | 任务卡住阈值：`in_progress` / `blocked` 超过该时长未更新即判定为 `task_stale`（正 Go duration） |
@@ -267,6 +274,8 @@ gh workflow run deploy-atelier.yml -R sarices/multica-hub --ref main
 | `GET` | `/api/auth/status` | 返回 `{"authenticated":true,"demo_mode":false}`；未登录返回 `401`；demo 模式下直接返回 `{"authenticated":true,"demo_mode":true}` |
 
 - Token 校验使用常量时间比较；未配置 `HUB_AUTH_TOKEN` 时会在首次启动生成并持久化到 `<HUB_DATA_DIR>/auth-token`（`0600`），重启后复用，且仅在生成当次启动日志中打印一次。
+- 登录失败锁定（非 demo 模式）：同一客户端 IP 连续 5 次错误 token 后锁定 15 分钟（可通过 `HUB_AUTH_LOCKOUT_MAX_FAILURES` / `HUB_AUTH_LOCKOUT_DURATION` 配置），失败计数与锁定截止时间持久化在 Hub SQLite `login_lockouts` 表，重启不丢；成功登录会清零该 IP 的失败计数。锁定期间即使提交正确 token 也返回 `429 login_locked`，响应头带 `Retry-After`（剩余秒数），`error.message` 含可读剩余时间（如“请在 14 分 59 秒后重试”），`error.fields` 含 `retry_after_seconds` 与 `locked_until`；15 分钟到期后自动恢复并从 0 重新计数。demo 模式跳过登录，不适用锁定。
+- 锁定按客户端 IP 计数而非按 token：连接对端默认即客户端 IP，`X-Forwarded-For` 仅在连接对端属于 `HUB_TRUSTED_PROXIES` 时才被采用（从右向左跳过受信代理，取第一个非受信地址，防止伪造左侧条目“换 IP”绕过，也避免反代后全员共用代理 IP 而误锁管理员）；IPv6 按 `/64` 前缀归并以防轮换隐私地址。`HUB_AUTH_LOCKOUT_ALLOWLIST` 可显式豁免管理员 IP，已有登录会话在锁定期间不受影响。
 - 会话保存在服务端内存中（30 天过期），服务重启后需要重新登录。
 - `Secure` cookie 属性仅在 HTTPS 请求（`X-Forwarded-Proto: https` 或直接 TLS）时添加，Tailscale 明文 HTTP 访问仍可登录。
 - 示例：
@@ -347,7 +356,8 @@ M5 搜索与导出接口（均只读，非 demo 模式需登录，demo 模式按
 | `POST` | `/api/instances/{instanceID}/workspaces/{workspaceID}/autopilots/{autopilotID}/trigger` | 可选头 `Idempotency-Key`（≤255 字符，缺省生成） | `200 {"request_id","idempotency_key","run"}` |
 
 - 所有写响应带 `X-Request-ID` 头；缺省/不匹配的 `confirm` 返回 `422 confirmation_failed` 且不调用上游；`memberID` 为成员行 `id`（非 `user_id`）；`role` 仅放行 `owner|admin|member`。
-- `GET /api/audit-logs` 查询审计日志（`action`/`instance_id`/`workspace_id`/`outcome`/`request_id`/`limit`/`offset`，倒序分页）；审计表只允许追加与 `pending→终态` 更新，SQLite 触发器禁止删除和修改终态。
+- `GET /api/audit-logs` 查询审计日志（`action`/`instance_id`/`workspace_id`/`outcome`/`request_id`/`limit`/`offset`，倒序分页）；审计表只允许追加与 `pending→终态` 更新，SQLite 触发器仅允许保留期清理事务删除超期行并禁止修改终态。
+- 审计日志保留：默认保留 90 天（`HUB_AUDIT_RETENTION_DAYS`），启动时与之后每 `HUB_AUDIT_CLEANUP_INTERVAL`（默认 24h）清理一次 `started_at` 早于 `now - 保留期` 的行，90 天内记录不受影响；清理本身不写审计行。最近一次清理结果在启动日志中输出，并可通过 `GET /api/audit-logs/retention` 查询（`retention_days`、`retention_seconds`、`cleanup_interval_seconds`、`last_run_at`、`last_cutoff`、`last_deleted`、`last_duration_ms`、`last_error`、`next_run_at`，结果持久化在 SQLite，重启后仍可查）。
 - 上游 `400/401/403/404/409/429/503/5xx/超时` 均映射为稳定 Hub 错误码（如 `upstream_invalid_request`、`upstream_unauthorized`、`upstream_forbidden`、`member_not_found`、`workspace_subscription_active`、`workspace_delete_qoder_pending`、`upstream_quota_exceeded`、`upstream_route_not_found`、`upstream_timeout` 等）；完整接口契约与错误码见 `backend/README.md`。
 
 ### 告警通知（M4）
@@ -387,7 +397,7 @@ cd backend && go test -race ./...
 cd web && npm run typecheck && npm run build
 ```
 
-后端测试覆盖实例注册表与凭据加密、版本门控、轮询与异常检测、只读查询 API 聚合/筛选/分页/脱敏、M3 管理写代理与审计日志（写请求不重试、上游错误体解析与映射、二次确认、demo 模式拒绝、登录校验、审计不可变/分页过滤、超时与断连 unknown 态、幂等键并发去重、敏感信息不落库/不出响应）、M4 告警（incident 幂等对账/恢复、投递重试退避与失败终态、side chat 会话复用/重建与错误提示、Resend/SMTP 请求与脱敏、测试发送接口与 demo 拒绝）、P1 账号管理（跨实例合并/筛选/分页/实例错误隔离、软删确认与错误映射、审计与 demo 拒绝），以及配置加载、健康检查、JSON 404、静态文件缓存策略、SPA 回退、路径穿越防护与错误方法拒绝。
+后端测试覆盖实例注册表与凭据加密、版本门控、轮询与异常检测、只读查询 API 聚合/筛选/分页/脱敏、M3 管理写代理与审计日志（写请求不重试、上游错误体解析与映射、二次确认、demo 模式拒绝、登录校验、审计不可变/分页过滤、超时与断连 unknown 态、幂等键并发去重、敏感信息不落库/不出响应）、M4 告警（incident 幂等对账/恢复、投递重试退避与失败终态、side chat 会话复用/重建与错误提示、Resend/SMTP 请求与脱敏、测试发送接口与 demo 拒绝）、P1 账号管理（跨实例合并/筛选/分页/实例错误隔离、软删确认与错误映射、审计与 demo 拒绝）、M6 安全加固（按 IP 连续失败锁定/剩余时间/demo 跳过/重启持久化/受信代理与伪造 XFF/IPv6 /64/管理员白名单/并发失败，审计保留期清理/边界保留/不写审计/状态持久化/触发器迁移/定时清理），以及配置加载、健康检查、JSON 404、静态文件缓存策略、SPA 回退、路径穿越防护与错误方法拒绝。
 
 ## 部署注意事项
 

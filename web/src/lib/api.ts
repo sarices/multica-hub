@@ -157,12 +157,27 @@ export interface InstancesResponse {
 export class ApiError extends Error {
   status: number
   code: string
+  fields: Record<string, string>
+  requestId: string | null
+  retryAfterSeconds: number | null
 
-  constructor(message: string, status = 0, code = 'request_failed') {
+  constructor(
+    message: string,
+    status = 0,
+    code = 'request_failed',
+    options: {
+      fields?: Record<string, string>
+      requestId?: string | null
+      retryAfterSeconds?: number | null
+    } = {},
+  ) {
     super(message)
     this.name = 'ApiError'
     this.status = status
     this.code = code
+    this.fields = options.fields ?? {}
+    this.requestId = options.requestId ?? null
+    this.retryAfterSeconds = options.retryAfterSeconds ?? null
   }
 }
 
@@ -170,6 +185,7 @@ interface ErrorEnvelope {
   error?: {
     code?: string
     message?: string
+    fields?: Record<string, unknown> | null
   }
 }
 
@@ -185,7 +201,42 @@ function isAuthEndpoint(path: string): boolean {
   return AUTH_ENDPOINTS.has(path.split('?')[0])
 }
 
-export async function requestJson<T>(path: string, init: RequestInit = {}): Promise<T> {
+function normalizeFields(raw: unknown): Record<string, string> {
+  if (!raw || typeof raw !== 'object') {
+    return {}
+  }
+  const fields: Record<string, string> = {}
+  for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+    if (value === null || value === undefined) {
+      continue
+    }
+    fields[key] = typeof value === 'string' ? value : JSON.stringify(value)
+  }
+  return fields
+}
+
+function parseRetryAfter(value: string | null): number | null {
+  if (!value) {
+    return null
+  }
+  const seconds = Number(value)
+  if (Number.isFinite(seconds) && seconds > 0) {
+    return Math.ceil(seconds)
+  }
+  const timestamp = Date.parse(value)
+  if (!Number.isNaN(timestamp)) {
+    const remaining = Math.ceil((timestamp - Date.now()) / 1000)
+    return remaining > 0 ? remaining : 1
+  }
+  return null
+}
+
+function readRequestId(response: Response): string | null {
+  const value = response.headers.get('X-Request-ID')
+  return value && value.trim() ? value.trim() : null
+}
+
+async function fetchApi(path: string, init: RequestInit = {}): Promise<Response> {
   let response: Response
   try {
     response = await fetch(path, {
@@ -206,6 +257,7 @@ export async function requestJson<T>(path: string, init: RequestInit = {}): Prom
   if (!response.ok) {
     let message = `接口返回 HTTP ${response.status}`
     let code = 'http_error'
+    let fields: Record<string, string> = {}
     try {
       const payload = (await response.json()) as ErrorEnvelope
       if (payload.error?.message) {
@@ -214,20 +266,39 @@ export async function requestJson<T>(path: string, init: RequestInit = {}): Prom
       if (payload.error?.code) {
         code = payload.error.code
       }
+      fields = normalizeFields(payload.error?.fields)
     } catch {
       // Keep the HTTP status fallback when the error body is not JSON.
     }
     if (response.status === 401 && !isAuthEndpoint(path)) {
       unauthorizedHandler?.()
     }
-    throw new ApiError(message, response.status, code)
+    throw new ApiError(message, response.status, code, {
+      fields,
+      requestId: readRequestId(response),
+      retryAfterSeconds: parseRetryAfter(response.headers.get('Retry-After')),
+    })
   }
+
+  return response
+}
+
+export async function requestJson<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const response = await fetchApi(path, init)
 
   try {
     return (await response.json()) as T
   } catch {
     throw new ApiError('接口返回的数据无法解析', response.status, 'invalid_response')
   }
+}
+
+export async function requestVoid(
+  path: string,
+  init: RequestInit = {},
+): Promise<{ requestId: string | null }> {
+  const response = await fetchApi(path, init)
+  return { requestId: readRequestId(response) }
 }
 
 function normalizeAuthStatus(status: AuthStatus): AuthStatus {

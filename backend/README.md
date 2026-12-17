@@ -213,6 +213,8 @@ yet is `status: "pending"`; a healthy polled instance is `status: "ok"`.
 | `GET` | `/api/overview` | Dashboard KPI, task status distribution, active anomalies, recent tasks, and per-instance summaries |
 | `GET` | `/api/instances` | Instance list with live status, KPI counts, version gate result, and last sync timestamps |
 | `GET` | `/api/instances/{id}` | One enhanced instance summary |
+| `GET` | `/api/workspaces` | Workspaces across instances with instance identity and member counts |
+| `GET` | `/api/members` | Workspace memberships across instances (member row `id`, `user_id`, role, profile) |
 | `GET` | `/api/tasks` | Tasks/issues across instances with filters, facets, and pagination |
 | `GET` | `/api/issues` | Alias of `/api/tasks` |
 | `GET` | `/api/autopilots` | Autopilot definitions with latest-run summary |
@@ -227,6 +229,36 @@ from the instance registry and add `status`, `healthy`, `error`,
 `version_supported`, `version_error`, `fetched_at`, `attempted_at`, `counts`,
 and `active_anomalies`. Secrets remain write-only: `owner_pat` and
 `db_password` are never present in any response.
+
+### Workspaces and members
+
+`GET /api/workspaces` returns cached workspaces served from the poller snapshot:
+
+| Field | Description |
+| --- | --- |
+| `id` | Workspace id |
+| `instance_id`, `instance_name` | Owning Hub instance |
+| `name`, `slug`, `description`, `issue_prefix` | Workspace metadata (optional fields omitted when empty) |
+| `member_count` | Number of member rows in the cached snapshot for this workspace |
+| `created_at`, `updated_at` | Upstream timestamps |
+
+`GET /api/members` returns cached workspace memberships:
+
+| Field | Description |
+| --- | --- |
+| `id` | Member row id (the value required as `memberId` by the M3 write proxy, not `user_id`) |
+| `user_id` | Underlying user id |
+| `role` | `owner \| admin \| member \| guest` (as reported by the instance) |
+| `name`, `email` | Member profile fields (optional when absent) |
+| `workspace_id`, `workspace_name` | Owning workspace |
+| `instance_id`, `instance_name` | Owning Hub instance |
+| `created_at` | Membership creation time |
+
+Both endpoints use the same `limit` / `offset` pagination and envelope
+(`refreshed_at`, `total`, `limit`, `offset`, array) as other list endpoints.
+Unsupported instances and instances without a completed snapshot contribute no
+rows; filtered or empty results are returned as `[]` with `total: 0`, never
+`null`.
 
 ### Common query parameters
 
@@ -243,6 +275,8 @@ Resource-specific filters:
 | Endpoint | Additional parameters |
 | --- | --- |
 | `/api/instances` | `status` (`ok\|error\|unsupported\|pending`, repeatable/comma-separated); `q` matches name, API URL, version, id |
+| `/api/workspaces` | `workspace_id` / `workspace_ids`; `q` matches name, slug, description, issue prefix, id, instance name |
+| `/api/members` | `workspace_id` / `workspace_ids`; `q` matches name, email, role, user id, member row id, workspace name, instance name |
 | `/api/tasks` | `status` / `statuses`, `priority` / `priorities`, `assignee_type` / `assignee_types`, `workspace_id` / `workspace_ids` |
 | `/api/autopilots` | `status`, `assignee_type` / `assignee_types`, `workspace_id` / `workspace_ids` |
 | `/api/autopilot-runs` | `status`, `autopilot_id` / `autopilot_ids`, `workspace_id` / `workspace_ids` (path form fixes `autopilot_id`) |
@@ -350,7 +384,7 @@ attempt is recorded in the Hub's append-only `audit_log` table.
 
 All routes return an `X-Request-ID` response header (UUID) which is also stored
 as `audit_log.request_id`. `memberId` must be the member row id returned as
-`id` by `GET /api/workspaces/{id}/members` (not `user_id`).
+`id` by `GET /api/members?workspace_id=<workspaceID>` (not `user_id`).
 
 | Method | Path | Request body | Success |
 | --- | --- | --- | --- |

@@ -567,6 +567,10 @@ func TestInstanceResolutionFailuresAreAudited(t *testing.T) {
 	})
 
 	t.Run("instance credentials corrupt", func(t *testing.T) {
+		var originalCiphertext string
+		if err := env.db.QueryRow(`SELECT owner_pat_ciphertext FROM instances WHERE id = ?`, env.instanceID).Scan(&originalCiphertext); err != nil {
+			t.Fatalf("read original ciphertext: %v", err)
+		}
 		broken, err := env.db.Exec(`UPDATE instances SET owner_pat_ciphertext = 'v1:broken' WHERE id = ?`, env.instanceID)
 		if err != nil {
 			t.Fatalf("corrupt PAT: %v", err)
@@ -574,9 +578,12 @@ func TestInstanceResolutionFailuresAreAudited(t *testing.T) {
 		if affected, _ := broken.RowsAffected(); affected != 1 {
 			t.Fatalf("affected = %d", affected)
 		}
-		// Restore after the subtest so later assertions can still use env.
-		defer env.db.Exec(`UPDATE instances SET owner_pat_ciphertext = ? WHERE id = ?`,
-			"", env.instanceID)
+		// Restore the original ciphertext so later assertions can still use env.
+		defer func() {
+			if _, err := env.db.Exec(`UPDATE instances SET owner_pat_ciphertext = ? WHERE id = ?`, originalCiphertext, env.instanceID); err != nil {
+				t.Errorf("restore PAT ciphertext: %v", err)
+			}
+		}()
 		rec := env.do(http.MethodDelete, deleteWorkspacePath(env.instanceID, "ws-1"), validBody, nil)
 		if rec.Code != http.StatusConflict {
 			t.Fatalf("status = %d, body=%s", rec.Code, rec.Body.String())
@@ -1348,5 +1355,23 @@ func TestAuditInsertFailurePreventsUpstreamWrite(t *testing.T) {
 	}
 	if env.upstreamCalls.Load() != 0 {
 		t.Fatalf("upstream calls = %d, want 0", env.upstreamCalls.Load())
+	}
+}
+
+func TestValidPathID(t *testing.T) {
+	valid := []string{"ws-1", "5b8695ab-508e-4109-a87d-16e4d604545e", "ap_123", "A.b-c_d"}
+	for _, raw := range valid {
+		if !validPathID(raw) {
+			t.Errorf("validPathID(%q) = false, want true", raw)
+		}
+	}
+	invalid := []string{
+		"", ".", "..", " a", "a ", "a/b", `a\b`, "a?b", "a#b",
+		"bad id", "tab\tid", "newline\nid", strings.Repeat("x", maxPathIDLen+1),
+	}
+	for _, raw := range invalid {
+		if validPathID(raw) {
+			t.Errorf("validPathID(%q) = true, want false", raw)
+		}
 	}
 }

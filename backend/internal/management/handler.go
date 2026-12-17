@@ -742,7 +742,7 @@ func isTimeoutError(err error) bool {
 }
 
 func validPathID(raw string) bool {
-	if raw == "" || raw != strings.TrimSpace(raw) || len(raw) > maxPathIDLen {
+	if raw == "" || raw == "." || raw == ".." || raw != strings.TrimSpace(raw) || len(raw) > maxPathIDLen {
 		return false
 	}
 	for _, r := range raw {

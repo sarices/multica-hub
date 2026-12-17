@@ -40,6 +40,36 @@ type InstanceSummary struct {
 	ActiveAnomalies  int            `json:"active_anomalies"`
 }
 
+// Workspace is one Multica workspace enriched with its instance identity.
+type Workspace struct {
+	ID           string    `json:"id"`
+	InstanceID   string    `json:"instance_id"`
+	InstanceName string    `json:"instance_name"`
+	Name         string    `json:"name"`
+	Slug         string    `json:"slug,omitempty"`
+	Description  string    `json:"description,omitempty"`
+	IssuePrefix  string    `json:"issue_prefix,omitempty"`
+	MemberCount  int       `json:"member_count"`
+	CreatedAt    time.Time `json:"created_at,omitzero"`
+	UpdatedAt    time.Time `json:"updated_at,omitzero"`
+}
+
+// Member is one Multica workspace membership enriched with its workspace and
+// instance. ID is the member row id required by the M3 write proxy; it is not
+// the same as UserID.
+type Member struct {
+	ID            string    `json:"id"`
+	InstanceID    string    `json:"instance_id"`
+	InstanceName  string    `json:"instance_name"`
+	WorkspaceID   string    `json:"workspace_id"`
+	WorkspaceName string    `json:"workspace_name,omitempty"`
+	UserID        string    `json:"user_id"`
+	Role          string    `json:"role"`
+	Name          string    `json:"name,omitempty"`
+	Email         string    `json:"email,omitempty"`
+	CreatedAt     time.Time `json:"created_at,omitzero"`
+}
+
 // Issue is one Multica task enriched with its instance and workspace names.
 type Issue struct {
 	ID             string    `json:"id"`
@@ -202,6 +232,22 @@ type InstancesResponse struct {
 	Total       int               `json:"total"`
 	Limit       int               `json:"limit"`
 	Offset      int               `json:"offset"`
+}
+
+type WorkspacesResponse struct {
+	RefreshedAt time.Time   `json:"refreshed_at"`
+	Workspaces  []Workspace `json:"workspaces"`
+	Total       int         `json:"total"`
+	Limit       int         `json:"limit"`
+	Offset      int         `json:"offset"`
+}
+
+type MembersResponse struct {
+	RefreshedAt time.Time `json:"refreshed_at"`
+	Members     []Member  `json:"members"`
+	Total       int       `json:"total"`
+	Limit       int       `json:"limit"`
+	Offset      int       `json:"offset"`
 }
 
 type IssueFacets struct {

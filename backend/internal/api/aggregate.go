@@ -21,6 +21,8 @@ type dataset struct {
 	refreshedAt time.Time
 	summaries   []InstanceSummary
 	summaryByID map[string]InstanceSummary
+	workspaces  []Workspace
+	members     []Member
 	issues      []Issue
 	autopilots  []Autopilot
 	runs        []AutopilotRun
@@ -45,6 +47,8 @@ func (h *Handler) loadDataset(ctx context.Context) (*dataset, error) {
 		refreshedAt: h.poller.RefreshedAt(),
 		summaries:   make([]InstanceSummary, 0, len(views)),
 		summaryByID: make(map[string]InstanceSummary, len(views)),
+		workspaces:  make([]Workspace, 0),
+		members:     make([]Member, 0),
 		issues:      make([]Issue, 0),
 		autopilots:  make([]Autopilot, 0),
 		runs:        make([]AutopilotRun, 0),
@@ -96,6 +100,8 @@ func (h *Handler) loadDataset(ctx context.Context) (*dataset, error) {
 	sortRuns(ds.runs)
 	sortRuntimes(ds.runtimes)
 	sortAgents(ds.agents)
+	sortWorkspaces(ds.workspaces)
+	sortMembers(ds.members)
 
 	all := h.poller.Anomalies()
 	for _, anomaly := range all {
@@ -125,6 +131,10 @@ func (ds *dataset) collectInstance(state poller.InstanceState) {
 		if name != "" {
 			memberNames[m.UserID] = name
 		}
+	}
+	memberCountByWorkspace := make(map[string]int, len(snap.Members))
+	for _, m := range snap.Members {
+		memberCountByWorkspace[m.WorkspaceID]++
 	}
 	agentNamesByID := make(map[string]string, len(snap.Agents))
 	agentCountByRuntime := make(map[string]int, len(snap.Agents))
@@ -156,6 +166,36 @@ func (ds *dataset) collectInstance(state poller.InstanceState) {
 
 	instID := state.InstanceID
 	instName := state.InstanceName
+
+	for _, ws := range snap.Workspaces {
+		ds.workspaces = append(ds.workspaces, Workspace{
+			ID:           ws.ID,
+			InstanceID:   instID,
+			InstanceName: instName,
+			Name:         ws.Name,
+			Slug:         ws.Slug,
+			Description:  ws.Description,
+			IssuePrefix:  ws.IssuePrefix,
+			MemberCount:  memberCountByWorkspace[ws.ID],
+			CreatedAt:    ws.CreatedAt,
+			UpdatedAt:    ws.UpdatedAt,
+		})
+	}
+
+	for _, m := range snap.Members {
+		ds.members = append(ds.members, Member{
+			ID:            m.ID,
+			InstanceID:    instID,
+			InstanceName:  instName,
+			WorkspaceID:   m.WorkspaceID,
+			WorkspaceName: wsNames[m.WorkspaceID],
+			UserID:        m.UserID,
+			Role:          m.Role,
+			Name:          m.Name,
+			Email:         m.Email,
+			CreatedAt:     m.CreatedAt,
+		})
+	}
 
 	for _, issue := range snap.Issues {
 		assigneeName := issue.AssigneeName
@@ -582,4 +622,44 @@ func sortAgents(items []Agent) {
 		}
 		return a.ID < b.ID
 	})
+}
+
+func sortWorkspaces(items []Workspace) {
+	sort.SliceStable(items, func(i, j int) bool {
+		a, b := items[i], items[j]
+		if a.InstanceName != b.InstanceName {
+			return a.InstanceName < b.InstanceName
+		}
+		if a.Name != b.Name {
+			return a.Name < b.Name
+		}
+		return a.ID < b.ID
+	})
+}
+
+func sortMembers(items []Member) {
+	sort.SliceStable(items, func(i, j int) bool {
+		a, b := items[i], items[j]
+		if a.InstanceName != b.InstanceName {
+			return a.InstanceName < b.InstanceName
+		}
+		if a.WorkspaceName != b.WorkspaceName {
+			return a.WorkspaceName < b.WorkspaceName
+		}
+		aName, bName := memberSortName(a), memberSortName(b)
+		if aName != bName {
+			return aName < bName
+		}
+		if a.Email != b.Email {
+			return a.Email < b.Email
+		}
+		return a.ID < b.ID
+	})
+}
+
+func memberSortName(m Member) string {
+	if name := strings.TrimSpace(m.Name); name != "" {
+		return name
+	}
+	return strings.TrimSpace(m.Email)
 }

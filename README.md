@@ -275,6 +275,8 @@ Hub 自身管理多个自建 Multica 实例，写操作只作用于 Hub 的实�
 | `GET` | `/api/overview` | KPI、任务状态分布、异常分布、最近任务、按实例汇总 |
 | `GET` | `/api/instances` | 实例列表，附加 `status` / `counts` / 版本门控与同步时间 |
 | `GET` | `/api/instances/{id}` | 单个实例摘要 |
+| `GET` | `/api/workspaces` | 跨实例工作区列表（含所属实例与成员数） |
+| `GET` | `/api/members` | 跨实例工作区成员列表（成员行 `id`、`user_id`、角色、名称、邮箱） |
 | `GET` | `/api/tasks` | 跨实例任务列表，支持筛选、facets 与分页 |
 | `GET` | `/api/issues` | `/api/tasks` 的别名 |
 | `GET` | `/api/autopilots` | autopilot 定义与最近运行摘要 |
@@ -289,6 +291,8 @@ Hub 自身管理多个自建 Multica 实例，写操作只作用于 Hub 的实�
 通用查询参数：`limit`（默认任务/运行 50、其余 200，上限 500）、`offset`、`instance_id(s)`、`workspace_id(s)`、`q`，以及按资源的 `status(es)`、`priority(ies)`、`assignee_type(s)`、`autopilot_id(s)`、`provider(s)`、`type(s)`、`severity(ies)`、`subject_type(s)`。无效 `limit` / `offset` 返回 `400 invalid_query` 与 `error.fields`。
 
 列表响应统一包含 `refreshed_at`、`total`、`limit`、`offset` 与资源数组（空数组为 `[]`），任务列表额外返回 `facets`（`by_instance` / `by_status` / `by_priority`）。
+
+`GET /api/workspaces` 字段：`id`、`instance_id`、`instance_name`、`name`、`slug`、`description`、`issue_prefix`、`member_count`、`created_at`、`updated_at`。`GET /api/members` 字段：`id`（成员行 `id`，写操作用作 `memberId`，不是 `user_id`）、`user_id`、`role`、`name`、`email`、`workspace_id`、`workspace_name`、`instance_id`、`instance_name`、`created_at`。两者均来自轮询快照；`instance_id` / `workspace_id` 过滤、`q` 搜索、分页与快照缺失（不支持实例、未完成首次轮询）时的空数组语义与其他只读列表一致。字段契约详见 `backend/README.md`。
 
 ### 管理写操作代理与审计日志（M3）
 

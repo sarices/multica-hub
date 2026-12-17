@@ -493,6 +493,12 @@ export function MembersPage({ demoMode = false }: MembersPageProps) {
           title: '刷新确认：成员仍存在',
           message: `「${name}」仍以 ${memberRoleLabel(presence.role)} 身份留在工作区，移除未生效或快照尚未同步；请确认后再决定是否重新发起。`,
         })
+      } else if (presence.state === 'missing') {
+        setNotice({
+          tone: 'success',
+          title: '刷新确认：成员已移除',
+          message: `「${name}」已不在该工作区，移除操作已生效。`,
+        })
       } else {
         setNotice({
           tone: 'warning',

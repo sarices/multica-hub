@@ -17,6 +17,7 @@ import { TasksPage } from './pages/TasksPage'
 import { RuntimesPage } from './pages/RuntimesPage'
 import { WorkspacesPage } from './pages/WorkspacesPage'
 import { MembersPage } from './pages/MembersPage'
+import { AuditLogsPage } from './pages/AuditLogsPage'
 
 const knownPaths = new Set([
   '/',
@@ -26,6 +27,7 @@ const knownPaths = new Set([
   '/tasks',
   '/autopilot',
   '/runtimes',
+  '/audit-logs',
 ])
 
 type AuthState =
@@ -67,6 +69,8 @@ function AppRoutes({ demoMode }: { demoMode: boolean }) {
       return <AutopilotPage demoMode={demoMode} />
     case '/runtimes':
       return <RuntimesPage />
+    case '/audit-logs':
+      return <AuditLogsPage />
     default:
       return null
   }

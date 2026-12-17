@@ -2,6 +2,7 @@ import { useState, type ReactNode } from 'react'
 import { Link, NavLink } from '../lib/router'
 import brandMarkUrl from '../assets/brand-mark.png'
 import {
+  AuditLogIcon,
   AutopilotIcon,
   InstancesIcon,
   LayersIcon,
@@ -20,6 +21,7 @@ const navItems = [
   { to: '/tasks', label: '任务', icon: TasksIcon, match: 'prefix' as const },
   { to: '/autopilot', label: 'Autopilot', icon: AutopilotIcon, match: 'prefix' as const },
   { to: '/runtimes', label: '运行时', icon: RuntimesIcon, match: 'prefix' as const },
+  { to: '/audit-logs', label: '审计日志', icon: AuditLogIcon, match: 'prefix' as const },
 ]
 
 interface AppShellProps {

@@ -34,6 +34,7 @@ import {
   type AutopilotDefinition,
   type TriggeredAutopilotRun,
 } from '../features/management/api'
+import { describeManagementError } from '../features/management/errors'
 import {
   autopilotStatusMeta,
   isAutopilotActive,
@@ -235,6 +236,12 @@ export function AutopilotPage({ demoMode = false }: AutopilotPageProps) {
       if (triggeringRef.current) {
         return
       }
+      if (
+        triggerError &&
+        describeManagementError(triggerError.error).isUnknownOutcome
+      ) {
+        return
+      }
       triggeringRef.current = true
       const key = `${autopilot.instance_id}:${autopilot.id}`
       setTriggeringKey(key)
@@ -290,7 +297,7 @@ export function AutopilotPage({ demoMode = false }: AutopilotPageProps) {
         setTriggeringKey(null)
       }
     },
-    [refresh, refreshAutopilots, refreshCounts],
+    [refresh, refreshAutopilots, refreshCounts, triggerError],
   )
 
   const handleTriggerRefreshConfirm = useCallback(() => {
@@ -490,6 +497,10 @@ function AutopilotsTriggerCard({
 }) {
   const autopilots = data?.autopilots ?? []
   const anyTriggering = triggeringKey !== null
+  const unknownOutcomeKey =
+    triggerError && describeManagementError(triggerError.error).isUnknownOutcome
+      ? `${triggerError.autopilot.instance_id}:${triggerError.autopilot.id}`
+      : null
 
   return (
     <section className="card mgmt-autopilots-card" aria-labelledby="autopilot-defs-title">
@@ -563,6 +574,7 @@ function AutopilotsTriggerCard({
                     demoMode={demoMode}
                     triggeringKey={triggeringKey}
                     anyTriggering={anyTriggering}
+                    unknownOutcomeKey={unknownOutcomeKey}
                     onTrigger={onTrigger}
                   />
                 ))}
@@ -586,30 +598,38 @@ function AutopilotRow({
   demoMode,
   triggeringKey,
   anyTriggering,
+  unknownOutcomeKey,
   onTrigger,
 }: {
   autopilot: AutopilotDefinition
   demoMode: boolean
   triggeringKey: string | null
   anyTriggering: boolean
+  unknownOutcomeKey: string | null
   onTrigger: (autopilot: AutopilotDefinition) => void
 }) {
   const rowKey = `${autopilot.instance_id}:${autopilot.id}`
   const isTriggering = triggeringKey === rowKey
+  const lockedByUnknown = unknownOutcomeKey === rowKey
+  const blockedByOtherUnknown = unknownOutcomeKey !== null && !lockedByUnknown
   const active = isAutopilotActive(autopilot)
   const statusMeta = autopilotStatusMeta(autopilot.status)
   const latestStatus = autopilot.latest_run_status || autopilot.last_run_status
   const latestAt = autopilot.latest_run_at || autopilot.last_run_at
   const latestMeta = latestStatus ? autopilotRunStatusMeta(latestStatus) : null
   const title = autopilot.title?.trim() || autopilot.id
-  const disabled = !active || anyTriggering || demoMode
+  const disabled = !active || anyTriggering || demoMode || unknownOutcomeKey !== null
   const disabledReason = demoMode
     ? 'Demo 模式不开放管理写操作'
-    : !active
-      ? `仅 active 状态的 Autopilot 可立即运行（当前：${autopilot.status || '未知'}）`
-      : anyTriggering && !isTriggering
-        ? '已有触发请求正在执行，请稍候'
-        : undefined
+    : lockedByUnknown
+      ? '上次触发结果未知，请先点击上方「刷新确认」再决定是否重试'
+      : blockedByOtherUnknown
+        ? '存在结果未知的触发请求，请先点击上方「刷新确认」'
+        : !active
+          ? `仅 active 状态的 Autopilot 可立即运行（当前：${autopilot.status || '未知'}）`
+          : anyTriggering && !isTriggering
+            ? '已有触发请求正在执行，请稍候'
+            : undefined
 
   return (
     <tr>
@@ -661,7 +681,7 @@ function AutopilotRow({
           disabled={disabled}
           title={disabledReason ?? '立即触发一次新的运行（带唯一 Idempotency-Key）'}
         >
-          {isTriggering ? '正在触发…' : '立即运行'}
+          {lockedByUnknown ? '待刷新确认' : isTriggering ? '正在触发…' : '立即运行'}
         </button>
       </td>
     </tr>

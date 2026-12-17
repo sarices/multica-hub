@@ -116,9 +116,10 @@ func run() int {
 	sideChatNotifier := alert.NewSideChatNotifier(cfg.Alerts.SideChat, service, alertStore, cfg.RequestTimeout, cfg.Alerts.PublicURL)
 	emailNotifier := alert.NewEmailNotifier(cfg.Alerts.Email, cfg.RequestTimeout, cfg.Alerts.PublicURL)
 	alertService := alert.NewService(alertStore, alert.Options{
-		Logger:      stdLogger,
-		MaxAttempts: cfg.Alerts.MaxAttempts,
-		Channels:    []alert.Channel{sideChatNotifier, emailNotifier},
+		Logger:            stdLogger,
+		MaxAttempts:       cfg.Alerts.MaxAttempts,
+		Channels:          []alert.Channel{sideChatNotifier, emailNotifier},
+		DisabledInstances: cfg.Alerts.DisabledInstances,
 	})
 	alertChannels := alertService.ChannelsStatus()
 	pollService := poller.NewService(poller.Config{
@@ -135,6 +136,7 @@ func run() int {
 		"email_provider", alertChannels.Email.Provider,
 		"email_recipients", alertChannels.Email.RecipientCount,
 		"stale_task_threshold", cfg.StaleTaskThreshold.String(),
+		"disabled_alert_instances", alertService.EnvDisabledInstances(),
 	)
 
 	auditStore, err := management.NewSQLiteStore(db)
@@ -184,8 +186,10 @@ func run() int {
 		},
 	})
 	alertHandler := alert.NewHandler(alertService, alert.HandlerOptions{
-		Logger:   stdLogger,
-		DemoMode: cfg.DemoMode,
+		Logger:    stdLogger,
+		DemoMode:  cfg.DemoMode,
+		Instances: service,
+		Refresh:   pollService.TriggerRefresh,
 	})
 	serverAPI, err := httpapi.New(httpapi.Options{
 		Version:   version,

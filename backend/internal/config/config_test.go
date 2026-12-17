@@ -145,6 +145,7 @@ func clearAlertEnv(t *testing.T) {
 		"HUB_ALERT_RESEND_API_KEY", "HUB_ALERT_RESEND_BASE_URL",
 		"HUB_ALERT_SMTP_HOST", "HUB_ALERT_SMTP_PORT", "HUB_ALERT_SMTP_USERNAME",
 		"HUB_ALERT_SMTP_PASSWORD", "HUB_ALERT_SMTP_TLS", "HUB_ALERT_MAX_ATTEMPTS",
+		"HUB_ALERT_DISABLED_INSTANCES",
 	} {
 		t.Setenv(key, "")
 	}
@@ -171,6 +172,9 @@ func TestLoadAlertDefaults(t *testing.T) {
 	if cfg.Alerts.MaxAttempts != 5 {
 		t.Fatalf("MaxAttempts = %d, want 5", cfg.Alerts.MaxAttempts)
 	}
+	if len(cfg.Alerts.DisabledInstances) != 0 {
+		t.Fatalf("DisabledInstances = %v, want empty", cfg.Alerts.DisabledInstances)
+	}
 }
 
 func TestLoadAlertCustomSettings(t *testing.T) {
@@ -186,6 +190,7 @@ func TestLoadAlertCustomSettings(t *testing.T) {
 	t.Setenv("HUB_ALERT_EMAIL_FROM", "no-reply@example.com")
 	t.Setenv("HUB_ALERT_RESEND_API_KEY", "re_test")
 	t.Setenv("HUB_ALERT_MAX_ATTEMPTS", "3")
+	t.Setenv("HUB_ALERT_DISABLED_INSTANCES", " atelier-demo , inst-123 ,, ")
 
 	cfg, err := Load()
 	if err != nil {
@@ -205,6 +210,11 @@ func TestLoadAlertCustomSettings(t *testing.T) {
 	}
 	if cfg.Alerts.MaxAttempts != 3 || cfg.Alerts.Timeout != cfg.RequestTimeout {
 		t.Fatalf("alerts = %+v", cfg.Alerts)
+	}
+	if len(cfg.Alerts.DisabledInstances) != 2 ||
+		cfg.Alerts.DisabledInstances[0] != "atelier-demo" ||
+		cfg.Alerts.DisabledInstances[1] != "inst-123" {
+		t.Fatalf("DisabledInstances = %v", cfg.Alerts.DisabledInstances)
 	}
 }
 

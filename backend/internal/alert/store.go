@@ -15,6 +15,13 @@ import (
 
 const timeLayout = "2006-01-02T15:04:05.000000000Z07:00"
 
+const (
+	instanceAlertSettingPrefix = "instance_alerts:"
+	instanceAlertEnabledValue  = "enabled"
+	instanceAlertDisabledValue = "disabled"
+	disabledInstanceReason     = "alerts are disabled for this instance"
+)
+
 const alertSchema = `
 CREATE TABLE IF NOT EXISTS alert_incidents (
     fingerprint     TEXT PRIMARY KEY,
@@ -640,6 +647,111 @@ func (s *SQLiteStore) DeleteSetting(ctx context.Context, key string) error {
 		return fmt.Errorf("alert: delete setting %q: %w", key, err)
 	}
 	return nil
+}
+
+func instanceAlertSettingKey(instanceID string) string {
+	return instanceAlertSettingPrefix + normalizeInstanceKey(instanceID)
+}
+
+// SetInstanceAlertsEnabled persists the per-instance alert switch.
+func (s *SQLiteStore) SetInstanceAlertsEnabled(ctx context.Context, instanceID string, enabled bool, now time.Time) error {
+	value := instanceAlertDisabledValue
+	if enabled {
+		value = instanceAlertEnabledValue
+	}
+	return s.SetSetting(ctx, instanceAlertSettingKey(instanceID), value, now)
+}
+
+// InstanceAlertsEnabled returns the persisted per-instance alert switch.
+// Instances without a stored setting are enabled by default.
+func (s *SQLiteStore) InstanceAlertsEnabled(ctx context.Context, instanceID string) (bool, error) {
+	if strings.TrimSpace(instanceID) == "" {
+		return true, nil
+	}
+	value, ok, err := s.GetSetting(ctx, instanceAlertSettingKey(instanceID))
+	if err != nil {
+		return true, err
+	}
+	if !ok {
+		return true, nil
+	}
+	return value != instanceAlertDisabledValue, nil
+}
+
+// DisabledInstanceAlertIDs returns the normalized IDs of instances whose
+// persisted alert switch is off.
+func (s *SQLiteStore) DisabledInstanceAlertIDs(ctx context.Context) (map[string]struct{}, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT key, value FROM alert_settings WHERE key GLOB ?`,
+		instanceAlertSettingPrefix+"*",
+	)
+	if err != nil {
+		return nil, fmt.Errorf("alert: list instance alert settings: %w", err)
+	}
+	defer rows.Close()
+	out := make(map[string]struct{})
+	for rows.Next() {
+		var key, value string
+		if err := rows.Scan(&key, &value); err != nil {
+			return nil, fmt.Errorf("alert: scan instance alert setting: %w", err)
+		}
+		if value != instanceAlertDisabledValue {
+			continue
+		}
+		instanceID := strings.TrimPrefix(key, instanceAlertSettingPrefix)
+		if instanceID == "" {
+			continue
+		}
+		out[instanceID] = struct{}{}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("alert: iterate instance alert settings: %w", err)
+	}
+	return out, nil
+}
+
+// ResolveInstanceIncidents marks every active incident of instanceID resolved
+// without emitting a recovery notification.
+func (s *SQLiteStore) ResolveInstanceIncidents(ctx context.Context, instanceID string, now time.Time) (int, error) {
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	stamp := now.UTC().Format(timeLayout)
+	result, err := s.db.ExecContext(ctx, `
+		UPDATE alert_incidents SET active = 0, resolved_at = ?, updated_at = ?
+		WHERE instance_id = ? AND active = 1`,
+		stamp, stamp, strings.TrimSpace(instanceID),
+	)
+	if err != nil {
+		return 0, fmt.Errorf("alert: resolve instance incidents: %w", err)
+	}
+	affected, _ := result.RowsAffected()
+	return int(affected), nil
+}
+
+// SkipPendingDeliveriesForInstance marks pending deliveries of instanceID as
+// skipped so a disabled instance never sends queued alerts.
+func (s *SQLiteStore) SkipPendingDeliveriesForInstance(ctx context.Context, instanceID, reason string, now time.Time) (int, error) {
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	stamp := now.UTC().Format(timeLayout)
+	if strings.TrimSpace(reason) == "" {
+		reason = disabledInstanceReason
+	}
+	result, err := s.db.ExecContext(ctx, `
+		UPDATE alert_deliveries SET
+			status = ?, last_error = ?, next_attempt_at = '', updated_at = ?
+		WHERE status = ? AND event_id IN (
+			SELECT id FROM alert_events WHERE instance_id = ?
+		)`,
+		DeliverySkipped, reason, stamp, DeliveryPending, strings.TrimSpace(instanceID),
+	)
+	if err != nil {
+		return 0, fmt.Errorf("alert: skip instance deliveries: %w", err)
+	}
+	affected, _ := result.RowsAffected()
+	return int(affected), nil
 }
 
 func notificationFromAnomaly(anomaly poller.Anomaly, fingerprint string, now time.Time) Notification {

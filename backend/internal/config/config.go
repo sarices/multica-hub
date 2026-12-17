@@ -73,6 +73,9 @@ type AlertConfig struct {
 	PublicURL   string
 	MaxAttempts int
 	Timeout     time.Duration
+	// DisabledInstances force-disables every alert for the named instances.
+	// Entries may be instance IDs or instance names.
+	DisabledInstances []string
 }
 
 // Config holds runtime configuration loaded from environment variables.
@@ -177,8 +180,9 @@ func loadAlertConfig() (AlertConfig, error) {
 			SMTPPassword:  os.Getenv("HUB_ALERT_SMTP_PASSWORD"),
 			SMTPTLS:       envOr("HUB_ALERT_SMTP_TLS", "starttls"),
 		},
-		PublicURL:   strings.TrimSpace(os.Getenv("HUB_PUBLIC_URL")),
-		MaxAttempts: 5,
+		PublicURL:         strings.TrimSpace(os.Getenv("HUB_PUBLIC_URL")),
+		MaxAttempts:       5,
+		DisabledInstances: splitCSV(os.Getenv("HUB_ALERT_DISABLED_INSTANCES")),
 	}
 	if raw := strings.TrimSpace(os.Getenv("HUB_ALERT_MAX_ATTEMPTS")); raw != "" {
 		n, err := strconv.Atoi(raw)

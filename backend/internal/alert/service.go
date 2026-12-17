@@ -53,24 +53,28 @@ type TestResult struct {
 
 // Service reconciles anomalies into alert incidents and delivers events.
 type Service struct {
-	store       *SQLiteStore
-	channels    map[string]Channel
-	order       []string
-	logger      *log.Logger
-	now         func() time.Time
-	maxAttempts int
-	retryBase   time.Duration
-	retryMu     sync.Mutex
-	wake        chan struct{}
+	store          *SQLiteStore
+	channels       map[string]Channel
+	order          []string
+	logger         *log.Logger
+	now            func() time.Time
+	maxAttempts    int
+	retryBase      time.Duration
+	retryMu        sync.Mutex
+	wake           chan struct{}
+	envDisabled    []string
+	envDisabledSet map[string]struct{}
+	scopeMu        sync.Mutex
 }
 
 // Options tunes the alert service.
 type Options struct {
-	Logger      *log.Logger
-	Now         func() time.Time
-	MaxAttempts int
-	RetryBase   time.Duration
-	Channels    []Channel
+	Logger            *log.Logger
+	Now               func() time.Time
+	MaxAttempts       int
+	RetryBase         time.Duration
+	Channels          []Channel
+	DisabledInstances []string
 }
 
 // NewService creates an alert service backed by store.
@@ -102,16 +106,114 @@ func NewService(store *SQLiteStore, opts Options) *Service {
 	sort.Slice(order, func(i, j int) bool {
 		return channelRank(order[i]) < channelRank(order[j])
 	})
-	return &Service{
-		store:       store,
-		channels:    channels,
-		order:       order,
-		logger:      opts.Logger,
-		now:         opts.Now,
-		maxAttempts: opts.MaxAttempts,
-		retryBase:   opts.RetryBase,
-		wake:        make(chan struct{}, 1),
+	envDisabled := make([]string, 0, len(opts.DisabledInstances))
+	envDisabledSet := make(map[string]struct{}, len(opts.DisabledInstances))
+	for _, raw := range opts.DisabledInstances {
+		value := strings.TrimSpace(raw)
+		if value == "" {
+			continue
+		}
+		key := normalizeInstanceKey(value)
+		if _, dup := envDisabledSet[key]; dup {
+			continue
+		}
+		envDisabledSet[key] = struct{}{}
+		envDisabled = append(envDisabled, value)
 	}
+	return &Service{
+		store:          store,
+		channels:       channels,
+		order:          order,
+		logger:         opts.Logger,
+		now:            opts.Now,
+		maxAttempts:    opts.MaxAttempts,
+		retryBase:      opts.RetryBase,
+		wake:           make(chan struct{}, 1),
+		envDisabled:    envDisabled,
+		envDisabledSet: envDisabledSet,
+	}
+}
+
+func normalizeInstanceKey(value string) string {
+	return strings.ToLower(strings.TrimSpace(value))
+}
+
+// EnvDisabledInstances returns the configured force-disable list.
+func (s *Service) EnvDisabledInstances() []string {
+	if s == nil || len(s.envDisabled) == 0 {
+		return []string{}
+	}
+	return append([]string(nil), s.envDisabled...)
+}
+
+// InstanceDisabledByEnv reports whether instanceID or instanceName matches
+// the HUB_ALERT_DISABLED_INSTANCES force-disable list.
+func (s *Service) InstanceDisabledByEnv(instanceID, instanceName string) bool {
+	if s == nil || len(s.envDisabledSet) == 0 {
+		return false
+	}
+	if instanceID != "" {
+		if _, ok := s.envDisabledSet[normalizeInstanceKey(instanceID)]; ok {
+			return true
+		}
+	}
+	if instanceName != "" {
+		if _, ok := s.envDisabledSet[normalizeInstanceKey(instanceName)]; ok {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Service) disabledBySet(instanceID, instanceName string, persisted map[string]struct{}) bool {
+	if s.InstanceDisabledByEnv(instanceID, instanceName) {
+		return true
+	}
+	id := normalizeInstanceKey(instanceID)
+	if id == "" {
+		return false
+	}
+	_, ok := persisted[id]
+	return ok
+}
+
+// InstanceAlertsEnabled returns the persisted per-instance switch (default on).
+func (s *Service) InstanceAlertsEnabled(ctx context.Context, instanceID string) (bool, error) {
+	if s == nil || s.store == nil {
+		return true, fmt.Errorf("alert service is unavailable")
+	}
+	return s.store.InstanceAlertsEnabled(ctx, instanceID)
+}
+
+// SetInstanceAlertsEnabled persists the per-instance alert switch. Disabling
+// takes effect immediately: active incidents are resolved and pending
+// deliveries are skipped. Enabling applies on the next reconciliation cycle;
+// callers can trigger an immediate poll refresh.
+func (s *Service) SetInstanceAlertsEnabled(ctx context.Context, instanceID string, enabled bool) error {
+	if s == nil || s.store == nil {
+		return fmt.Errorf("alert service is unavailable")
+	}
+	id := strings.TrimSpace(instanceID)
+	if id == "" {
+		return &ValidationError{Field: "instance_id", Message: "is required"}
+	}
+	s.scopeMu.Lock()
+	defer s.scopeMu.Unlock()
+	now := s.now()
+	if err := s.store.SetInstanceAlertsEnabled(ctx, id, enabled, now); err != nil {
+		return err
+	}
+	if enabled {
+		s.Wake()
+		return nil
+	}
+	if _, err := s.store.ResolveInstanceIncidents(ctx, id, now); err != nil {
+		return err
+	}
+	if _, err := s.store.SkipPendingDeliveriesForInstance(ctx, id, disabledInstanceReason, now); err != nil {
+		return err
+	}
+	return nil
 }
 
 func channelRank(channel string) int {
@@ -160,7 +262,21 @@ func (s *Service) Evaluate(ctx context.Context, active []poller.Anomaly) {
 	if s == nil || s.store == nil {
 		return
 	}
-	created, err := s.store.Reconcile(ctx, active, s.ConfiguredChannels(), s.now())
+	s.scopeMu.Lock()
+	defer s.scopeMu.Unlock()
+	persistedDisabled, err := s.store.DisabledInstanceAlertIDs(ctx)
+	if err != nil {
+		s.logger.Printf("alert: load instance alert switches: %v", err)
+		persistedDisabled = nil
+	}
+	scoped := make([]poller.Anomaly, 0, len(active))
+	for _, anomaly := range active {
+		if s.disabledBySet(anomaly.InstanceID, anomaly.InstanceName, persistedDisabled) {
+			continue
+		}
+		scoped = append(scoped, anomaly)
+	}
+	created, err := s.store.Reconcile(ctx, scoped, s.ConfiguredChannels(), s.now())
 	if err != nil {
 		s.logger.Printf("alert: reconcile anomalies: %v", err)
 		return
@@ -226,6 +342,19 @@ func (s *Service) ProcessDue(ctx context.Context) {
 func (s *Service) deliver(ctx context.Context, task DeliveryTask) {
 	now := s.now()
 	delivery := task.Delivery
+	if s.InstanceDisabledByEnv(task.Notification.InstanceID, task.Notification.InstanceName) {
+		s.skipDisabledDelivery(ctx, delivery, now)
+		return
+	}
+	if task.Notification.InstanceID != "" {
+		enabled, err := s.store.InstanceAlertsEnabled(ctx, task.Notification.InstanceID)
+		if err != nil {
+			s.logger.Printf("alert: read instance alert switch: %v", err)
+		} else if !enabled {
+			s.skipDisabledDelivery(ctx, delivery, now)
+			return
+		}
+	}
 	channel := s.channels[delivery.Channel]
 	attempts := delivery.Attempts + 1
 	if channel == nil || !channel.Configured() {
@@ -277,6 +406,15 @@ func (s *Service) deliver(ctx context.Context, task DeliveryTask) {
 	}); updateErr != nil {
 		s.logger.Printf("alert: mark delivery %s failed: %v", delivery.ID, updateErr)
 	}
+}
+
+func (s *Service) skipDisabledDelivery(ctx context.Context, delivery AlertDelivery, now time.Time) {
+	_ = s.store.UpdateDelivery(ctx, delivery.ID, DeliveryUpdate{
+		Status:    DeliverySkipped,
+		Attempts:  delivery.Attempts,
+		LastError: disabledInstanceReason,
+		UpdatedAt: now,
+	})
 }
 
 func (s *Service) backoff(attempts int) time.Duration {

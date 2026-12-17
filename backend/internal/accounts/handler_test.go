@@ -333,14 +333,15 @@ func TestDeleteAccountSuccessAndAudit(t *testing.T) {
 
 func TestDeleteAccountConfirmationAndValidation(t *testing.T) {
 	cases := []struct {
-		name       string
-		body       string
-		pathUser   string
-		wantStatus int
-		wantCode   string
+		name           string
+		body           string
+		pathUser       string
+		wantStatus     int
+		wantCode       string
+		wantTargetName string
 	}{
-		{name: "wrong action", body: `{"confirm":{"action":"delete_workspace","user_id":"` + testUserID + `","email":"a@example.com"}}`, pathUser: testUserID, wantStatus: 422, wantCode: "confirmation_failed"},
-		{name: "wrong user id", body: `{"confirm":{"action":"delete_account","user_id":"22222222-2222-4222-8222-222222222222","email":"a@example.com"}}`, pathUser: testUserID, wantStatus: 422, wantCode: "confirmation_failed"},
+		{name: "wrong action", body: `{"confirm":{"action":"delete_workspace","user_id":"` + testUserID + `","email":"a@example.com"}}`, pathUser: testUserID, wantStatus: 422, wantCode: "confirmation_failed", wantTargetName: "a@example.com"},
+		{name: "wrong user id", body: `{"confirm":{"action":"delete_account","user_id":"22222222-2222-4222-8222-222222222222","email":"a@example.com"}}`, pathUser: testUserID, wantStatus: 422, wantCode: "confirmation_failed", wantTargetName: "a@example.com"},
 		{name: "missing email", body: `{"confirm":{"action":"delete_account","user_id":"` + testUserID + `"}}`, pathUser: testUserID, wantStatus: 422, wantCode: "confirmation_failed"},
 		{name: "invalid user id", body: `{"confirm":{"action":"delete_account","user_id":"nope","email":"a@example.com"}}`, pathUser: "nope", wantStatus: 422, wantCode: "validation_failed"},
 		{name: "invalid json", body: `{`, pathUser: testUserID, wantStatus: 400, wantCode: "invalid_json"},
@@ -360,9 +361,12 @@ func TestDeleteAccountConfirmationAndValidation(t *testing.T) {
 			if calls, _ := store.deleted(); calls != 0 {
 				t.Fatalf("store called %d times", calls)
 			}
-			_, total, _ := audit.List(context.Background(), management.AuditFilter{Action: management.ActionDeleteAccount})
+			entries, total, _ := audit.List(context.Background(), management.AuditFilter{Action: management.ActionDeleteAccount})
 			if total != 1 {
 				t.Fatalf("audit rows = %d, want 1", total)
+			}
+			if entries[0].TargetName != tc.wantTargetName {
+				t.Fatalf("audit target_name = %q, want %q", entries[0].TargetName, tc.wantTargetName)
 			}
 		})
 	}

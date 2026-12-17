@@ -197,6 +197,40 @@ func TestServiceSendTest(t *testing.T) {
 	}
 }
 
+func TestSendTestWaitsForDeliveryLockBeforeCreatingEvent(t *testing.T) {
+	store := newTestStore(t)
+	now := time.Date(2026, 12, 17, 4, 0, 0, 0, time.UTC)
+	side := &fakeChannel{name: ChannelSideChat, configured: true}
+	service := NewService(store, Options{
+		Now:      func() time.Time { return now },
+		Channels: []Channel{side},
+	})
+	ctx := context.Background()
+
+	service.retryMu.Lock()
+	errCh := make(chan error, 1)
+	go func() {
+		_, _, err := service.SendTest(ctx, "", "", []string{ChannelSideChat})
+		errCh <- err
+	}()
+	time.Sleep(30 * time.Millisecond)
+	if _, total, err := store.ListEvents(ctx, EventFilter{}); err != nil || total != 0 {
+		service.retryMu.Unlock()
+		t.Fatalf("test event created while delivery worker held lock: total=%d err=%v", total, err)
+	}
+	service.retryMu.Unlock()
+
+	if err := <-errCh; err != nil {
+		t.Fatalf("SendTest: %v", err)
+	}
+	if _, total, _ := store.ListEvents(ctx, EventFilter{Kind: EventTest}); total != 1 {
+		t.Fatalf("test events = %d, want 1", total)
+	}
+	if side.calls != 1 {
+		t.Fatalf("side chat calls = %d, want 1", side.calls)
+	}
+}
+
 func TestHandlerEndpoints(t *testing.T) {
 	store := newTestStore(t)
 	now := time.Date(2026, 12, 17, 4, 0, 0, 0, time.UTC)

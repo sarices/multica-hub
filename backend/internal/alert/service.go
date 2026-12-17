@@ -331,12 +331,12 @@ func (s *Service) SendTest(ctx context.Context, title, detail string, channels [
 		Detail:     strings.TrimSpace(detail),
 		OccurredAt: now,
 	}
+	s.retryMu.Lock()
+	defer s.retryMu.Unlock()
 	event, err := s.store.CreateTestEvent(ctx, notif, requested, now)
 	if err != nil {
 		return AlertEvent{}, nil, err
 	}
-	s.retryMu.Lock()
-	defer s.retryMu.Unlock()
 	results := make([]TestResult, 0, len(event.Deliveries))
 	for i := range event.Deliveries {
 		delivery := &event.Deliveries[i]

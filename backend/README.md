@@ -485,7 +485,10 @@ re-notify. `task_stale` uses `HUB_STALE_TASK_THRESHOLD` (default `24h`):
 `in_progress`/`blocked` issues whose `updated_at` (or `last_activity_at`) is
 older than the threshold.
 
-Channels (both optional; unconfigured channels are recorded as `skipped`):
+Channels (both optional; trigger events create deliveries only for configured
+channels; `skipped` appears only when a test explicitly requests an
+unconfigured channel, or when a channel is disabled after the event was
+created):
 
 - `side_chat`: posts a formatted alert message into a Multica chat session
   (`POST /api/chat/sessions` + `POST /api/chat/sessions/{id}/messages`) using
@@ -520,7 +523,8 @@ Each event carries `id`, `incident_fingerprint`, `kind`, instance/anomaly/
 subject metadata, `title`, `detail`, `metadata`, `created_at` and
 `deliveries` (`id`, `channel`, `status`, `attempts`, `last_error`,
 `next_attempt_at`, `created_at`, `updated_at`, `sent_at`). Channel status
-never includes secrets. Invalid filters return `400 invalid_query`.
+never includes secrets. When `channel` and `status` are combined, both must
+match the same delivery row. Invalid filters return `400 invalid_query`.
 
 ## Site-wide account management (P1)
 

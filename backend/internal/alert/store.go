@@ -360,13 +360,18 @@ func (s *SQLiteStore) ListEvents(ctx context.Context, filter EventFilter) ([]Ale
 		where = append(where, "e.kind = ?")
 		args = append(args, v)
 	}
-	if v := strings.TrimSpace(filter.Channel); v != "" {
+	channel := strings.TrimSpace(filter.Channel)
+	status := strings.TrimSpace(filter.Status)
+	switch {
+	case channel != "" && status != "":
+		where = append(where, "EXISTS (SELECT 1 FROM alert_deliveries d WHERE d.event_id = e.id AND d.channel = ? AND d.status = ?)")
+		args = append(args, channel, status)
+	case channel != "":
 		where = append(where, "EXISTS (SELECT 1 FROM alert_deliveries d WHERE d.event_id = e.id AND d.channel = ?)")
-		args = append(args, v)
-	}
-	if v := strings.TrimSpace(filter.Status); v != "" {
+		args = append(args, channel)
+	case status != "":
 		where = append(where, "EXISTS (SELECT 1 FROM alert_deliveries d WHERE d.event_id = e.id AND d.status = ?)")
-		args = append(args, v)
+		args = append(args, status)
 	}
 	clause := ""
 	if len(where) > 0 {

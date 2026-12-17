@@ -226,7 +226,7 @@ gh workflow run deploy-atelier.yml -R sarices/multica-hub --ref main
 
 `HUB_POLL_INTERVAL` 与 `HUB_REQUEST_TIMEOUT` 必须是正的 Go duration，否则服务启动失败。
 
-告警渠道全部可选：未配置的渠道不会收到投递（记录为 `skipped`），也不会阻止服务启动。部分配置 side chat（如只配了 `INSTANCE_ID`）或配置了收件人但缺少发件人/邮件服务商会启动失败。
+告警渠道全部可选：触发事件只为已配置渠道创建投递行，未配置渠道不会收到投递，也不会阻止服务启动；`skipped` 仅出现在测试接口显式指定未配置渠道，或事件创建后渠道配置被关闭的情况。部分配置 side chat（如只配了 `INSTANCE_ID`）或配置了收件人但缺少发件人/邮件服务商会启动失败。
 
 ## API
 

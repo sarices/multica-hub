@@ -233,6 +233,56 @@ func TestEventFiltersAndTestEvents(t *testing.T) {
 	}
 }
 
+func TestEventChannelAndStatusFilterMatchSameDelivery(t *testing.T) {
+	store := newTestStore(t)
+	ctx := context.Background()
+	now := time.Date(2026, 12, 17, 4, 0, 0, 0, time.UTC)
+	event, err := store.CreateTestEvent(ctx, Notification{
+		Kind: EventTest, Title: "混合状态", OccurredAt: now,
+	}, []string{ChannelSideChat, ChannelEmail}, now)
+	if err != nil {
+		t.Fatalf("CreateTestEvent: %v", err)
+	}
+	for _, delivery := range event.Deliveries {
+		status := DeliveryFailed
+		if delivery.Channel == ChannelSideChat {
+			status = DeliverySent
+		}
+		if err := store.UpdateDelivery(ctx, delivery.ID, DeliveryUpdate{
+			Status:    status,
+			Attempts:  1,
+			UpdatedAt: now,
+		}); err != nil {
+			t.Fatalf("UpdateDelivery %s: %v", delivery.Channel, err)
+		}
+	}
+
+	cases := []struct {
+		name    string
+		channel string
+		status  string
+		want    int
+	}{
+		{name: "email sent", channel: ChannelEmail, status: DeliverySent, want: 0},
+		{name: "email failed", channel: ChannelEmail, status: DeliveryFailed, want: 1},
+		{name: "side chat sent", channel: ChannelSideChat, status: DeliverySent, want: 1},
+		{name: "side chat failed", channel: ChannelSideChat, status: DeliveryFailed, want: 0},
+		{name: "email only", channel: ChannelEmail, want: 1},
+		{name: "sent only", status: DeliverySent, want: 1},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			events, total, err := store.ListEvents(ctx, EventFilter{Channel: tc.channel, Status: tc.status})
+			if err != nil {
+				t.Fatalf("ListEvents: %v", err)
+			}
+			if total != tc.want || len(events) != tc.want {
+				t.Fatalf("total=%d events=%d, want %d", total, len(events), tc.want)
+			}
+		})
+	}
+}
+
 func TestSettingsRoundTrip(t *testing.T) {
 	store := newTestStore(t)
 	ctx := context.Background()

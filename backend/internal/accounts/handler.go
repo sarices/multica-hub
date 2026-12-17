@@ -380,6 +380,7 @@ func (h *Handler) handleDeleteAccount(w http.ResponseWriter, r *http.Request) {
 		confirmFields["confirm.user_id"] = "must equal the user id in the path"
 	}
 	confirmedEmail := strings.TrimSpace(confirm.Email)
+	entry.TargetName = truncateRunes(confirmedEmail, maxTargetNameRunes)
 	if confirmedEmail == "" {
 		confirmFields["confirm.email"] = "must equal the account email"
 	}
@@ -387,7 +388,6 @@ func (h *Handler) handleDeleteAccount(w http.ResponseWriter, r *http.Request) {
 		h.failEarly(r, w, entry, http.StatusUnprocessableEntity, "confirmation_failed", "confirmation is required and must match the target", confirmFields)
 		return
 	}
-	entry.TargetName = truncateRunes(confirmedEmail, maxTargetNameRunes)
 
 	view, err := h.instances.Get(r.Context(), instanceID)
 	if err != nil {

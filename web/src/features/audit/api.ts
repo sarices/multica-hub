@@ -5,6 +5,7 @@ export const AUDIT_ACTION_VALUES = [
   'remove_member',
   'change_role',
   'trigger_autopilot',
+  'delete_account',
 ] as const
 
 export const AUDIT_OUTCOME_VALUES = ['pending', 'success', 'failed', 'unknown'] as const

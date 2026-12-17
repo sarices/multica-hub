@@ -10,6 +10,7 @@ export const AUDIT_ACTION_OPTIONS: AuditOption[] = [
   { value: 'remove_member', label: '移除成员' },
   { value: 'change_role', label: '修改角色' },
   { value: 'trigger_autopilot', label: '重触发 Autopilot' },
+  { value: 'delete_account', label: '删除账号' },
 ]
 
 const actionLabelMap: Record<string, string> = Object.fromEntries(

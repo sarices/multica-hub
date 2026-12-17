@@ -206,3 +206,23 @@ export function LogoutIcon(props: IconProps) {
   )
 }
 
+export function BellIcon(props: IconProps) {
+  return (
+    <IconBase {...props}>
+      <path d="M18 8.5a6 6 0 10-12 0c0 6.5-2.8 6.5-2.8 8.5h17.6c0-2-2.8-2-2.8-8.5z" />
+      <path d="M10.2 20.2a2 2 0 003.6 0" />
+    </IconBase>
+  )
+}
+
+export function AccountsIcon(props: IconProps) {
+  return (
+    <IconBase {...props}>
+      <rect x="3" y="4" width="18" height="16" rx="3" />
+      <circle cx="9" cy="10.5" r="2.5" />
+      <path d="M5.5 17c.6-1.7 1.9-2.6 3.5-2.6s2.9.9 3.5 2.6" />
+      <path d="M14.5 9.5h3.5M14.5 13h3.5" />
+    </IconBase>
+  )
+}
+

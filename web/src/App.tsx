@@ -15,8 +15,9 @@ import { OverviewPage } from './pages/OverviewPage'
 import { AutopilotPage } from './pages/AutopilotPage'
 import { TasksPage } from './pages/TasksPage'
 import { RuntimesPage } from './pages/RuntimesPage'
+import { AuditLogsPage } from './pages/AuditLogsPage'
 
-const knownPaths = new Set(['/', '/instances', '/tasks', '/autopilot', '/runtimes'])
+const knownPaths = new Set(['/', '/instances', '/tasks', '/autopilot', '/runtimes', '/audit-logs'])
 
 type AuthState =
   | { phase: 'loading' }
@@ -53,6 +54,8 @@ function AppRoutes() {
       return <AutopilotPage />
     case '/runtimes':
       return <RuntimesPage />
+    case '/audit-logs':
+      return <AuditLogsPage />
     default:
       return null
   }

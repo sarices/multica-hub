@@ -2,7 +2,7 @@
 
 面向自建 Multica 实例的独立多实例管理后台。仓库采用 `backend/` + `web/` 的 monorepo 结构：后端使用 Go，前端使用 React + Vite。
 
-当前后端提供健康检查、实例注册表、60 秒轮询缓存（含异常检测）、只读的仪表盘查询 API（总览 / 实例 / 任务 / autopilot 运行 / 运行时等）、token 登录认证，以及 M3 管理写操作代理与审计日志（删工作区 / 移除成员 / 改角色 / 重触发 autopilot，仅非 demo 模式可用）。非 demo 模式请使用强 token 并优先通过 HTTPS 访问。
+当前后端提供健康检查、实例注册表、60 秒轮询缓存（含异常检测）、只读的仪表盘查询 API（总览 / 实例 / 任务 / autopilot 运行 / 运行时等）、token 登录认证、M3 管理写操作代理与审计日志（删工作区 / 移除成员 / 改角色 / 重触发 autopilot）、M4 异常告警（side chat + 邮件，卡住阈值默认 24h），以及 P1 全站账号管理（跨实例账号列表、改角色 / 移除成员复用 M3 接口、账号软删除）。非 demo 模式请使用强 token 并优先通过 HTTPS 访问。
 
 ## 目录结构
 
@@ -12,6 +12,8 @@
 │   ├── cmd/server/          服务入口
 │   └── internal/
 │       ├── api/             只读仪表盘查询 API 与聚合
+│       ├── accounts/        全站账号列表与软删除（直连实例 PG，P1）
+│       ├── alert/           告警事件/事件投递、side chat 与邮件通知（M4）
 │       ├── auth/            Token 登录、会话与鉴权中间件
 │       ├── config/          环境变量配置
 │       ├── crypto/          AES-256-GCM 凭据加密
@@ -21,7 +23,7 @@
 │       ├── hub/             版本门控与快照抓取适配
 │       ├── instance/        实例注册表 CRUD
 │       ├── management/      管理写操作代理与审计日志（M3）
-│       ├── multica/         Multica 上游客户端（查询只读 + M3 写方法）
+│       ├── multica/         Multica 上游客户端（查询只读 + M3 写方法 + chat 会话）
 │       └── poller/          实例轮询、异常检测与 SQLite 持久化
 │       └── version/         Multica schema 版本检测
 ├── web/                     React + Vite + TypeScript 前端
@@ -196,6 +198,24 @@ gh workflow run deploy-atelier.yml -R sarices/multica-hub --ref main
 | `HUB_AUTH_TOKEN` | 空 | 登录 token；为空时首次启动自动生成 32 字节随机 token，保存到 `<HUB_DATA_DIR>/auth-token`（0600）并在日志中打印一次 |
 | `HUB_POLL_INTERVAL` | `60s` | 仪表盘快照轮询间隔（正 Go duration） |
 | `HUB_REQUEST_TIMEOUT` | `15s` | 上游 Multica API / 数据库请求超时（正 Go duration） |
+| `HUB_STALE_TASK_THRESHOLD` | `24h` | 任务卡住阈值：`in_progress` / `blocked` 超过该时长未更新即判定为 `task_stale`（正 Go duration） |
+| `HUB_PUBLIC_URL` | 空 | 告警消息中附带的 Hub 控制台地址（可选，`http(s)://` URL） |
+| `HUB_ALERT_SIDE_CHAT_INSTANCE_ID` | 空 | side chat 告警使用的 Hub 实例 ID；与 `WORKSPACE_ID`、`AGENT_ID` 同时配置才启用 |
+| `HUB_ALERT_SIDE_CHAT_WORKSPACE_ID` | 空 | side chat 告警所在的 Multica 工作区 ID |
+| `HUB_ALERT_SIDE_CHAT_AGENT_ID` | 空 | side chat 告警使用的 Multica agent ID（该 agent 必须在 Multica 绑定 runtime） |
+| `HUB_ALERT_SIDE_CHAT_SESSION_ID` | 空 | 可选：固定复用的 chat session ID；为空时 Hub 自动创建并缓存到 SQLite `alert_settings` |
+| `HUB_ALERT_SIDE_CHAT_TITLE` | `Multica Hub 告警` | 自动创建 chat session 时的标题 |
+| `HUB_ALERT_EMAIL_TO` | 空 | 告警收件人，逗号分隔；配置后启用邮件渠道 |
+| `HUB_ALERT_EMAIL_FROM` | 空 | 发件人（邮件渠道必填） |
+| `HUB_ALERT_EMAIL_SUBJECT_PREFIX` | `[Multica Hub]` | 邮件主题前缀 |
+| `HUB_ALERT_RESEND_API_KEY` | 空 | Resend API key；配置后优先于 SMTP |
+| `HUB_ALERT_RESEND_BASE_URL` | `https://api.resend.com` | Resend API 地址（可指向本地/测试端点） |
+| `HUB_ALERT_SMTP_HOST` | 空 | SMTP 主机；未配置 Resend 时使用 |
+| `HUB_ALERT_SMTP_PORT` | `587` | SMTP 端口 |
+| `HUB_ALERT_SMTP_USERNAME` | 空 | SMTP 用户名（可选） |
+| `HUB_ALERT_SMTP_PASSWORD` | 空 | SMTP 密码（可选） |
+| `HUB_ALERT_SMTP_TLS` | `starttls` | `starttls` / `tls` / `none` |
+| `HUB_ALERT_MAX_ATTEMPTS` | `5` | 每个渠道单条通知的最大投递尝试次数（正整数） |
 | `VITE_API_PROXY_TARGET` | `http://127.0.0.1:8080` | Vite 开发服务器代理目标 |
 | `HUB_PORT` | `8080` | Compose 映射到宿主机的端口 |
 | `HUB_TAG` | `local` | Compose 本地镜像标签 |
@@ -205,6 +225,8 @@ gh workflow run deploy-atelier.yml -R sarices/multica-hub --ref main
 设置 `HUB_STATIC_DIR` 时目录必须存在且包含 `index.html`，否则服务启动失败。
 
 `HUB_POLL_INTERVAL` 与 `HUB_REQUEST_TIMEOUT` 必须是正的 Go duration，否则服务启动失败。
+
+告警渠道全部可选：未配置的渠道不会收到投递（记录为 `skipped`），也不会阻止服务启动。部分配置 side chat（如只配了 `INSTANCE_ID`）或配置了收件人但缺少发件人/邮件服务商会启动失败。
 
 ## API
 
@@ -285,6 +307,10 @@ Hub 自身管理多个自建 Multica 实例，写操作只作用于 Hub 的实�
 | `GET` | `/api/runtimes` | agent 运行时列表（在线状态、绑定 agent） |
 | `GET` | `/api/agents` | 活跃 agent 列表 |
 | `GET` | `/api/anomalies` | 活跃异常列表 |
+| `GET` | `/api/alerts` | 告警事件与各渠道投递记录（含渠道配置状态） |
+| `GET` | `/api/alert-incidents` | 当前/历史告警 incident 状态（活跃、已恢复） |
+| `POST` | `/api/alerts/test` | 发送测试通知（非 demo 模式；可指定渠道） |
+| `GET` | `/api/accounts` | 跨实例全站账号列表（直连各实例 PG；支持筛选/分页） |
 
 实例状态取值：`ok`（轮询成功）、`error`（数据库/API 检查失败）、`unsupported`（schema 版本不在支持范围，不参与聚合且不返回缓存数据/异常）、`pending`（尚未完成首次轮询）。
 
@@ -309,6 +335,23 @@ Hub 自身管理多个自建 Multica 实例，写操作只作用于 Hub 的实�
 - `GET /api/audit-logs` 查询审计日志（`action`/`instance_id`/`workspace_id`/`outcome`/`request_id`/`limit`/`offset`，倒序分页）；审计表只允许追加与 `pending→终态` 更新，SQLite 触发器禁止删除和修改终态。
 - 上游 `400/401/403/404/409/429/503/5xx/超时` 均映射为稳定 Hub 错误码（如 `upstream_invalid_request`、`upstream_unauthorized`、`upstream_forbidden`、`member_not_found`、`workspace_subscription_active`、`workspace_delete_qoder_pending`、`upstream_quota_exceeded`、`upstream_route_not_found`、`upstream_timeout` 等）；完整接口契约与错误码见 `backend/README.md`。
 
+### 告警通知（M4）
+
+每轮轮询后，Hub 将全部实例当前活跃异常（`autopilot_run_failed`、`runtime_offline`、`task_stale`）与 SQLite 中的 incident 状态做幂等对账：新出现或恢复后再次出现的异常生成一条 `triggered` 事件，并通过已配置渠道（side chat + 邮件）各投递一条通知；异常消失时 incident 标记为已恢复，不发送恢复通知。同一 fingerprint 持续存在时不会重复通知。`task_stale` 判定条件为 `in_progress` / `blocked` 且距上次更新超过 `HUB_STALE_TASK_THRESHOLD`（默认 24h）。
+
+- **side chat**：复用已配置的 `HUB_ALERT_SIDE_CHAT_SESSION_ID`，未配置时首次发送通过 `POST /api/chat/sessions` 创建一个 chat session 并把 session id 缓存到 Hub SQLite；之后通过 `POST /api/chat/sessions/{id}/messages` 发送告警文本（出现在 Multica 聊天/侧栏会话中）。缓存的 session 被删除/归档时自动重建一次。**配置的 agent 必须在 Multica 绑定 runtime**，否则 Multica 返回 `409 agent_runtime_required`，投递失败并重试。
+- **邮件**：Resend HTTP API（`HUB_ALERT_RESEND_API_KEY`，优先）或 SMTP（`HUB_ALERT_SMTP_HOST`，支持 `starttls` / `tls` / `none`），收件人 `HUB_ALERT_EMAIL_TO` 逗号分隔；正文为纯文本，包含实例、异常类型、标题、详情、元数据与 Hub 链接（若配置了 `HUB_PUBLIC_URL`）。
+- **重试**：每条渠道投递独立持久化（`alert_deliveries`），失败按指数退避重试（`10s` 起，上限 `5m`），最多 `HUB_ALERT_MAX_ATTEMPTS` 次后标记 `failed`；重试状态跨进程重启保留。通知文本不包含 PAT、DB 密码等密钥。
+- **测试入口**：`POST /api/alerts/test`（非 demo 模式；demo 下 `403 alerts_test_disabled_in_demo_mode`）同步向指定 `channels`（缺省为所有已配置渠道）发送测试事件，返回 `{"ok":bool,"event":{…},"results":[{channel,status,error?}]}`；无已配置渠道返回 `409 alert_channels_not_configured`。`GET /api/alerts` 返回的 `channels` 字段展示 `side_chat` / `email` 是否配置、邮件服务商与收件人数（不含密钥）。
+
+### 全站账号管理（P1）
+
+Multica v0.16.0 REST API 没有 `/api/users`，因此账号列表与软删除直连各受管实例的 PostgreSQL（复用已保存的实例 DB 凭据，版本门控不支持的实例跳过并出现在 `instance_errors`）。
+
+- `GET /api/accounts`：跨实例合并账号列表，返回 `{"accounts":[…],"total":N,"limit":L,"offset":O,"instance_errors":[…]}`。支持 `instance_id(s)`、`workspace_id(s)`、`role(s)`（`owner|admin|member|guest`）、`status(es)`（`active|deleted`）、`q`（匹配姓名/邮箱/用户 ID/工作区名）与 `limit`/`offset`（默认 50、上限 500）。账号字段含 `id`、`instance_id`、`instance_name`、`name`、`email`、`avatar_url`、`status`、`deleted_at`、`created_at`、`updated_at`、`memberships`（每项含成员行 `member_id`、`workspace_id`、`workspace_name`、`role`、`created_at`）。`instance_errors` 使用稳定错误码（`version_not_supported`、`instance_unavailable`、`instance_credentials_invalid`、`instance_db_timeout`、`instance_db_unavailable`、`request_cancelled`），单个实例失败不影响其他实例结果。
+- `DELETE /api/instances/{instanceID}/accounts/{userID}`：请求体 `{"confirm":{"action":"delete_account","user_id":"<userID>","email":"<账号邮箱>"}}`，邮箱需与当前账号邮箱大小写不敏感匹配；成功 `204`。仅软删除：事务内 `FOR UPDATE` 锁定用户行，设置 `deleted_at`，按 Multica 自身的 `TombstoneUser` 语义清空个人字段并把邮箱改为 `deleted-<id>@deleted.invalid`，同时撤销该用户的 PAT、task token、daemon token、CLI 登录码与 MCP OAuth 凭证；保留 user 行、历史内容与成员关系。修改成员角色 / 移除成员继续复用 M3 的成员写接口（使用账号 `memberships[].member_id`）。
+- 安全与审计：所有删除尝试写入 `audit_log`（`action=delete_account`，`target_type=account`，`target_id=userID`，`target_name` 为确认邮箱），`pending → success|failed|unknown`；demo 模式返回 `403 management_disabled_in_demo_mode` 且不写审计、不连库；超时/取消返回 `504 instance_db_timeout` 且审计 `unknown`；错误码含 `account_not_found`（404）、`account_already_deleted`（409）、`confirmation_failed`（422）、`instance_unsupported`（409）、`instance_credentials_invalid`（409）、`instance_db_unavailable`（503）。`GET /api/audit-logs?action=delete_account` 可查询。
+
 ## 常用命令
 
 ```bash
@@ -328,7 +371,7 @@ cd backend && go test -race ./...
 cd web && npm run typecheck && npm run build
 ```
 
-后端测试覆盖实例注册表与凭据加密、版本门控、轮询与异常检测、只读查询 API 聚合/筛选/分页/脱敏、M3 管理写代理与审计日志（写请求不重试、上游错误体解析与映射、二次确认、demo 模式拒绝、登录校验、审计不可变/分页过滤、超时与断连 unknown 态、幂等键并发去重、敏感信息不落库/不出响应），以及配置加载、健康检查、JSON 404、静态文件缓存策略、SPA 回退、路径穿越防护与错误方法拒绝。
+后端测试覆盖实例注册表与凭据加密、版本门控、轮询与异常检测、只读查询 API 聚合/筛选/分页/脱敏、M3 管理写代理与审计日志（写请求不重试、上游错误体解析与映射、二次确认、demo 模式拒绝、登录校验、审计不可变/分页过滤、超时与断连 unknown 态、幂等键并发去重、敏感信息不落库/不出响应）、M4 告警（incident 幂等对账/恢复、投递重试退避与失败终态、side chat 会话复用/重建与错误提示、Resend/SMTP 请求与脱敏、测试发送接口与 demo 拒绝）、P1 账号管理（跨实例合并/筛选/分页/实例错误隔离、软删确认与错误映射、审计与 demo 拒绝），以及配置加载、健康检查、JSON 404、静态文件缓存策略、SPA 回退、路径穿越防护与错误方法拒绝。
 
 ## 部署注意事项
 
@@ -338,3 +381,4 @@ cd web && npm run typecheck && npm run build
 - 前端为 SPA，后端对非 `/api/*` 的 GET/HEAD 请求回退到 `index.html`；缺失的静态资源直接返回 404。
 - 健康检查使用 `/api/health`，Compose 默认每 15 秒检查一次。
 - atelier 部署配置（`deploy/atelier/docker-compose.yml`）现已设置 `HUB_DEMO_MODE: "false"`（M3 写接口在 demo 模式下会被 403 拒绝）；部署前请在 atelier 的 `/data/docker/multica-hub/.env` 配置 `HUB_AUTH_TOKEN`（或读取 `<HUB_DATA_DIR>/auth-token` 中自动生成的 token）以登录。
+- M4 告警需要在 `.env` 配置 side chat 与/或邮件渠道后才会投递；两侧均未配置时服务正常运行但不发送通知（`GET /api/alerts` 的 `channels` 可确认）。side chat 使用的 Multica agent 必须绑定 runtime；邮件密钥只放在 `.env`，不要提交到仓库或写入评论。

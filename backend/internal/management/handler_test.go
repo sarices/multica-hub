@@ -47,6 +47,7 @@ type testEnv struct {
 	upstreamFn     http.HandlerFunc
 	clockN         atomic.Int64
 	requestTimeout time.Duration
+	retention      *RetentionService
 }
 
 func fixedClock() time.Time {
@@ -71,6 +72,16 @@ func newTestEnv(t *testing.T, configure func(*Options)) *testEnv {
 		t.Fatalf("NewSQLiteStore: %v", err)
 	}
 	env.store = store
+	retention, err := NewRetentionService(store, RetentionOptions{
+		Retention: 90 * 24 * time.Hour,
+		Interval:  24 * time.Hour,
+		Logger:    log.New(io.Discard, "", 0),
+		Now:       fixedClock,
+	})
+	if err != nil {
+		t.Fatalf("NewRetentionService: %v", err)
+	}
+	env.retention = retention
 
 	key := make([]byte, 32)
 	for i := range key {
@@ -118,6 +129,7 @@ func newTestEnv(t *testing.T, configure func(*Options)) *testEnv {
 		Now:            func() time.Time { return fixedClock().Add(time.Duration(env.clockN.Add(1)-1) * time.Second) },
 		RequestTimeout: env.requestTimeout,
 		Refresh:        func() { env.refreshCalls.Add(1) },
+		Retention:      retention,
 	}
 	if configure != nil {
 		configure(&opts)
@@ -1373,5 +1385,69 @@ func TestValidPathID(t *testing.T) {
 		if validPathID(raw) {
 			t.Errorf("validPathID(%q) = true, want false", raw)
 		}
+	}
+}
+
+func TestAuditRetentionEndpoint(t *testing.T) {
+	env := newTestEnv(t, nil)
+	ctx := context.Background()
+	now := fixedClock()
+
+	old := sampleEntry("ret-old", now.Add(-91*24*time.Hour))
+	old.Outcome = OutcomeSuccess
+	recent := sampleEntry("ret-recent", now.Add(-time.Hour))
+	recent.Outcome = OutcomeSuccess
+	for _, entry := range []AuditEntry{old, recent} {
+		if err := env.store.Insert(ctx, entry); err != nil {
+			t.Fatalf("Insert %s: %v", entry.RequestID, err)
+		}
+	}
+	result, err := env.retention.Cleanup(ctx, now)
+	if err != nil {
+		t.Fatalf("Cleanup: %v", err)
+	}
+	if result.Deleted != 1 {
+		t.Fatalf("deleted = %d, want 1", result.Deleted)
+	}
+
+	rec := env.do(http.MethodGet, "/api/audit-logs/retention", "", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200; body = %q", rec.Code, rec.Body.String())
+	}
+	var body auditRetentionResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode retention response: %v", err)
+	}
+	if body.RetentionDays != 90 || body.RetentionSeconds != 90*24*3600 {
+		t.Fatalf("retention = %d days / %d seconds", body.RetentionDays, body.RetentionSeconds)
+	}
+	if body.CleanupIntervalSeconds != 24*3600 {
+		t.Fatalf("cleanup_interval_seconds = %d, want 86400", body.CleanupIntervalSeconds)
+	}
+	if body.LastRunAt != "2026-12-17T10:00:00Z" {
+		t.Fatalf("last_run_at = %q", body.LastRunAt)
+	}
+	if body.LastCutoff != "2026-09-18T10:00:00Z" {
+		t.Fatalf("last_cutoff = %q", body.LastCutoff)
+	}
+	if body.LastDeleted != 1 || body.LastError != "" {
+		t.Fatalf("last_deleted = %d last_error = %q", body.LastDeleted, body.LastError)
+	}
+	if body.NextRunAt != "2026-12-18T10:00:00Z" {
+		t.Fatalf("next_run_at = %q", body.NextRunAt)
+	}
+
+	// The regular audit list endpoint is unaffected: only the recent row
+	// remains and pagination/filtering still work.
+	listRec := env.do(http.MethodGet, "/api/audit-logs", "", nil)
+	if listRec.Code != http.StatusOK {
+		t.Fatalf("audit logs status = %d, want 200", listRec.Code)
+	}
+	var listBody auditListResponse
+	if err := json.Unmarshal(listRec.Body.Bytes(), &listBody); err != nil {
+		t.Fatalf("decode audit list: %v", err)
+	}
+	if listBody.Total != 1 || len(listBody.Entries) != 1 || listBody.Entries[0].RequestID != "ret-recent" {
+		t.Fatalf("audit list = %+v", listBody)
 	}
 }

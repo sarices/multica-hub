@@ -50,6 +50,13 @@ Write methods: `DeleteWorkspace`, `UpdateMemberRole`, `DeleteMember`, and
 retry**, because a mutating request can take effect upstream before a timeout
 or connection failure.
 
+Chat methods for M4 alerts: `CreateChatSession` (`POST /api/chat/sessions` with
+`{"agent_id","title"}` and `X-Workspace-ID`) and `SendChatMessage`
+(`POST /api/chat/sessions/{sessionId}/messages` with `{"content"}`). Both are
+single-attempt writes. Multica's send endpoint enqueues an agent turn, so the
+session's agent must be bound to a runtime; without one, Multica answers
+`409 {"error":"the target needs a runtime","reason_code":"agent_runtime_required"}`.
+
 ## Snapshot behavior
 
 `FetchSnapshot` loops every workspace returned by `/api/workspaces` and

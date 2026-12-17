@@ -133,3 +133,106 @@ func TestLoadRejectsInvalidDemoMode(t *testing.T) {
 		t.Fatal("Load() accepted invalid HUB_DEMO_MODE")
 	}
 }
+
+func clearAlertEnv(t *testing.T) {
+	t.Helper()
+	for _, key := range []string{
+		"HUB_STALE_TASK_THRESHOLD", "HUB_PUBLIC_URL",
+		"HUB_ALERT_SIDE_CHAT_INSTANCE_ID", "HUB_ALERT_SIDE_CHAT_WORKSPACE_ID",
+		"HUB_ALERT_SIDE_CHAT_AGENT_ID", "HUB_ALERT_SIDE_CHAT_SESSION_ID",
+		"HUB_ALERT_SIDE_CHAT_TITLE",
+		"HUB_ALERT_EMAIL_TO", "HUB_ALERT_EMAIL_FROM", "HUB_ALERT_EMAIL_SUBJECT_PREFIX",
+		"HUB_ALERT_RESEND_API_KEY", "HUB_ALERT_RESEND_BASE_URL",
+		"HUB_ALERT_SMTP_HOST", "HUB_ALERT_SMTP_PORT", "HUB_ALERT_SMTP_USERNAME",
+		"HUB_ALERT_SMTP_PASSWORD", "HUB_ALERT_SMTP_TLS", "HUB_ALERT_MAX_ATTEMPTS",
+	} {
+		t.Setenv(key, "")
+	}
+}
+
+func TestLoadAlertDefaults(t *testing.T) {
+	clearAlertEnv(t)
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load() error = %v", err)
+	}
+	if cfg.StaleTaskThreshold != 24*time.Hour {
+		t.Fatalf("StaleTaskThreshold = %v, want 24h", cfg.StaleTaskThreshold)
+	}
+	if cfg.Alerts.SideChat.Enabled() || cfg.Alerts.Email.Enabled() {
+		t.Fatalf("alerts should be disabled by default: %+v", cfg.Alerts)
+	}
+	if cfg.Alerts.SideChat.Title != "Multica Hub 告警" {
+		t.Fatalf("side chat title = %q", cfg.Alerts.SideChat.Title)
+	}
+	if cfg.Alerts.Email.SubjectPrefix != "[Multica Hub]" {
+		t.Fatalf("email subject prefix = %q", cfg.Alerts.Email.SubjectPrefix)
+	}
+	if cfg.Alerts.MaxAttempts != 5 {
+		t.Fatalf("MaxAttempts = %d, want 5", cfg.Alerts.MaxAttempts)
+	}
+}
+
+func TestLoadAlertCustomSettings(t *testing.T) {
+	clearAlertEnv(t)
+	t.Setenv("HUB_STALE_TASK_THRESHOLD", "12h")
+	t.Setenv("HUB_PUBLIC_URL", "https://hub.example.com/")
+	t.Setenv("HUB_ALERT_SIDE_CHAT_INSTANCE_ID", "inst-1")
+	t.Setenv("HUB_ALERT_SIDE_CHAT_WORKSPACE_ID", "ws-1")
+	t.Setenv("HUB_ALERT_SIDE_CHAT_AGENT_ID", "agent-1")
+	t.Setenv("HUB_ALERT_SIDE_CHAT_SESSION_ID", "sess-1")
+	t.Setenv("HUB_ALERT_SIDE_CHAT_TITLE", "告警群")
+	t.Setenv("HUB_ALERT_EMAIL_TO", "a@example.com, b@example.com")
+	t.Setenv("HUB_ALERT_EMAIL_FROM", "no-reply@example.com")
+	t.Setenv("HUB_ALERT_RESEND_API_KEY", "re_test")
+	t.Setenv("HUB_ALERT_MAX_ATTEMPTS", "3")
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load() error = %v", err)
+	}
+	if cfg.StaleTaskThreshold != 12*time.Hour {
+		t.Fatalf("StaleTaskThreshold = %v", cfg.StaleTaskThreshold)
+	}
+	if !cfg.Alerts.SideChat.Complete() || cfg.Alerts.SideChat.SessionID != "sess-1" || cfg.Alerts.SideChat.Title != "告警群" {
+		t.Fatalf("side chat = %+v", cfg.Alerts.SideChat)
+	}
+	if !cfg.Alerts.Email.Enabled() || cfg.Alerts.Email.Provider() != "resend" {
+		t.Fatalf("email = %+v", cfg.Alerts.Email)
+	}
+	if len(cfg.Alerts.Email.To) != 2 || cfg.Alerts.Email.To[1] != "b@example.com" {
+		t.Fatalf("email recipients = %v", cfg.Alerts.Email.To)
+	}
+	if cfg.Alerts.MaxAttempts != 3 || cfg.Alerts.Timeout != cfg.RequestTimeout {
+		t.Fatalf("alerts = %+v", cfg.Alerts)
+	}
+}
+
+func TestLoadAlertValidation(t *testing.T) {
+	cases := []struct {
+		name string
+		env  map[string]string
+	}{
+		{name: "invalid stale threshold", env: map[string]string{"HUB_STALE_TASK_THRESHOLD": "0s"}},
+		{name: "partial side chat", env: map[string]string{"HUB_ALERT_SIDE_CHAT_INSTANCE_ID": "inst-1"}},
+		{name: "invalid public url", env: map[string]string{"HUB_PUBLIC_URL": "ftp://hub"}},
+		{name: "email without from", env: map[string]string{"HUB_ALERT_EMAIL_TO": "a@example.com", "HUB_ALERT_RESEND_API_KEY": "re_k"}},
+		{name: "email invalid recipient", env: map[string]string{"HUB_ALERT_EMAIL_TO": "not-an-email", "HUB_ALERT_EMAIL_FROM": "no-reply@example.com", "HUB_ALERT_RESEND_API_KEY": "re_k"}},
+		{name: "email without provider", env: map[string]string{"HUB_ALERT_EMAIL_TO": "a@example.com", "HUB_ALERT_EMAIL_FROM": "no-reply@example.com"}},
+		{name: "email invalid smtp tls", env: map[string]string{"HUB_ALERT_EMAIL_TO": "a@example.com", "HUB_ALERT_EMAIL_FROM": "no-reply@example.com", "HUB_ALERT_SMTP_HOST": "smtp.example.com", "HUB_ALERT_SMTP_TLS": "bogus"}},
+		{name: "email header injection", env: map[string]string{"HUB_ALERT_EMAIL_TO": "a@example.com", "HUB_ALERT_EMAIL_FROM": "no-reply@example.com\r\nBcc: x@y.com", "HUB_ALERT_RESEND_API_KEY": "re_k"}},
+		{name: "invalid max attempts", env: map[string]string{"HUB_ALERT_MAX_ATTEMPTS": "0"}},
+		{name: "invalid resend base url", env: map[string]string{"HUB_ALERT_EMAIL_TO": "a@example.com", "HUB_ALERT_EMAIL_FROM": "no-reply@example.com", "HUB_ALERT_RESEND_API_KEY": "re_k", "HUB_ALERT_RESEND_BASE_URL": "not-a-url"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			clearAlertEnv(t)
+			for key, value := range tc.env {
+				t.Setenv(key, value)
+			}
+			if _, err := Load(); err == nil {
+				t.Fatalf("Load() accepted invalid config %s", tc.name)
+			}
+		})
+	}
+}

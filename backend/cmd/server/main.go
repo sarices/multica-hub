@@ -10,6 +10,8 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/sarices/multica-hub/backend/internal/accounts"
+	"github.com/sarices/multica-hub/backend/internal/alert"
 	"github.com/sarices/multica-hub/backend/internal/api"
 	"github.com/sarices/multica-hub/backend/internal/auth"
 	"github.com/sarices/multica-hub/backend/internal/config"
@@ -106,11 +108,34 @@ func run() int {
 		logger.Error("failed to initialize anomaly store", "error", err)
 		return 1
 	}
+	alertStore, err := alert.NewSQLiteStore(db)
+	if err != nil {
+		logger.Error("failed to initialize alert store", "error", err)
+		return 1
+	}
+	sideChatNotifier := alert.NewSideChatNotifier(cfg.Alerts.SideChat, service, alertStore, cfg.RequestTimeout, cfg.Alerts.PublicURL)
+	emailNotifier := alert.NewEmailNotifier(cfg.Alerts.Email, cfg.RequestTimeout, cfg.Alerts.PublicURL)
+	alertService := alert.NewService(alertStore, alert.Options{
+		Logger:      stdLogger,
+		MaxAttempts: cfg.Alerts.MaxAttempts,
+		Channels:    []alert.Channel{sideChatNotifier, emailNotifier},
+	})
+	alertChannels := alertService.ChannelsStatus()
 	pollService := poller.NewService(poller.Config{
-		Interval:     cfg.PollInterval,
-		FetchTimeout: cfg.RequestTimeout,
-		Logger:       stdLogger,
+		Interval:           cfg.PollInterval,
+		FetchTimeout:       cfg.RequestTimeout,
+		StaleTaskThreshold: cfg.StaleTaskThreshold,
+		Logger:             stdLogger,
+		OnCycle:            alertService.Evaluate,
 	}, targets, fetcher, anomalyStore)
+	logger.Info(
+		"alert channels configured",
+		"side_chat", alertChannels.SideChat.Configured,
+		"email", alertChannels.Email.Configured,
+		"email_provider", alertChannels.Email.Provider,
+		"email_recipients", alertChannels.Email.RecipientCount,
+		"stale_task_threshold", cfg.StaleTaskThreshold.String(),
+	)
 
 	auditStore, err := management.NewSQLiteStore(db)
 	if err != nil {
@@ -139,6 +164,29 @@ func run() int {
 		DemoMode:       cfg.DemoMode,
 		Refresh:        pollService.TriggerRefresh,
 	})
+	accountsHandler := accounts.NewHandler(service, accounts.Options{
+		Logger:         stdLogger,
+		RequestTimeout: cfg.RequestTimeout,
+		DemoMode:       cfg.DemoMode,
+		Audit:          auditStore,
+		Refresh:        pollService.TriggerRefresh,
+		Gate: func(instanceID string) accounts.GateInfo {
+			record, ok := fetcher.Gate(instanceID)
+			if !ok {
+				return accounts.GateInfo{}
+			}
+			return accounts.GateInfo{
+				Known:       true,
+				Supported:   record.Supported,
+				Unsupported: record.Unsupported,
+				Err:         record.Err,
+			}
+		},
+	})
+	alertHandler := alert.NewHandler(alertService, alert.HandlerOptions{
+		Logger:   stdLogger,
+		DemoMode: cfg.DemoMode,
+	})
 	serverAPI, err := httpapi.New(httpapi.Options{
 		Version:   version,
 		StaticDir: cfg.StaticDir,
@@ -147,6 +195,8 @@ func run() int {
 			instanceHandler.RegisterMutations(mux)
 			queryHandler.Register(mux)
 			managementHandler.Register(mux)
+			accountsHandler.Register(mux)
+			alertHandler.Register(mux)
 		},
 	})
 	if err != nil {
@@ -181,6 +231,11 @@ func run() int {
 	go func() {
 		defer close(pollDone)
 		pollService.Run(signalCtx)
+	}()
+	alertDone := make(chan struct{})
+	go func() {
+		defer close(alertDone)
+		alertService.Run(signalCtx)
 	}()
 
 	serverErr := make(chan error, 1)
@@ -217,6 +272,10 @@ func run() int {
 	}
 	select {
 	case <-pollDone:
+	case <-time.After(2 * time.Second):
+	}
+	select {
+	case <-alertDone:
 	case <-time.After(2 * time.Second):
 	}
 	if exitCode == 0 {

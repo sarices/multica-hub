@@ -52,6 +52,10 @@ type Config struct {
 	Now func() time.Time
 	// Logger receives poll/store errors. Defaults to log.Default().
 	Logger *log.Logger
+	// OnCycle, when set, is called after every completed poll cycle with the
+	// currently active anomalies across all instances (including an empty
+	// slice when everything has recovered). It is used to reconcile alerts.
+	OnCycle func(ctx context.Context, active []Anomaly)
 }
 
 // Service owns the in-memory snapshot cache and the polling loop.
@@ -281,6 +285,14 @@ func (s *Service) Refresh(ctx context.Context) error {
 	s.cache = next
 	s.refreshedAt = cycleStart
 	s.mu.Unlock()
+
+	if s.cfg.OnCycle != nil {
+		active := make([]Anomaly, 0)
+		for _, state := range next {
+			active = append(active, state.Anomalies...)
+		}
+		s.cfg.OnCycle(context.WithoutCancel(ctx), sortAnomalies(active))
+	}
 
 	return errors.Join(errs...)
 }

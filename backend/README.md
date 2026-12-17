@@ -3,8 +3,9 @@
 Go backend for Multica Hub. It provides the **instance registry** (register and
 manage multiple self-hosted Multica instances, with API address, owner PAT,
 database connection, and Multica version), the 60-second polling cache with
-anomaly detection, the **read-only dashboard query API (M1-5)**, and the
-**management write proxy + audit log (M3)**.
+anomaly detection, the **read-only dashboard query API (M1-5)**, the
+**management write proxy + audit log (M3)**, **alerting (M4)**, and
+**site-wide account management (P1)**.
 
 ## Security model
 
@@ -44,6 +45,24 @@ anomaly detection, the **read-only dashboard query API (M1-5)**, and the
 | `HUB_AUTH_TOKEN` | (empty) | Fixed login token; empty generates `<HUB_DATA_DIR>/auth-token` (0600) on first start |
 | `HUB_POLL_INTERVAL` | `60s` | Dashboard snapshot polling interval (positive Go duration) |
 | `HUB_REQUEST_TIMEOUT` | `15s` | Upstream Multica API/DB request timeout (positive Go duration) |
+| `HUB_STALE_TASK_THRESHOLD` | `24h` | `in_progress`/`blocked` tasks untouched longer than this are reported as `task_stale` |
+| `HUB_PUBLIC_URL` | (empty) | Optional Hub URL included in alert notifications |
+| `HUB_ALERT_SIDE_CHAT_INSTANCE_ID` | (empty) | Hub instance used for side-chat alerts (requires workspace + agent id) |
+| `HUB_ALERT_SIDE_CHAT_WORKSPACE_ID` | (empty) | Multica workspace that hosts the alert chat session |
+| `HUB_ALERT_SIDE_CHAT_AGENT_ID` | (empty) | Multica agent for the chat session; must be bound to a runtime |
+| `HUB_ALERT_SIDE_CHAT_SESSION_ID` | (empty) | Optional pinned chat session id; auto-created and cached when empty |
+| `HUB_ALERT_SIDE_CHAT_TITLE` | `Multica Hub 告警` | Title used when auto-creating a chat session |
+| `HUB_ALERT_EMAIL_TO` | (empty) | Comma-separated recipients; enables the email channel |
+| `HUB_ALERT_EMAIL_FROM` | (empty) | Sender address (required when `HUB_ALERT_EMAIL_TO` is set) |
+| `HUB_ALERT_EMAIL_SUBJECT_PREFIX` | `[Multica Hub]` | Alert email subject prefix |
+| `HUB_ALERT_RESEND_API_KEY` | (empty) | Resend API key; takes precedence over SMTP |
+| `HUB_ALERT_RESEND_BASE_URL` | `https://api.resend.com` | Resend API base URL override |
+| `HUB_ALERT_SMTP_HOST` | (empty) | SMTP host used when no Resend key is configured |
+| `HUB_ALERT_SMTP_PORT` | `587` | SMTP port |
+| `HUB_ALERT_SMTP_USERNAME` | (empty) | Optional SMTP username |
+| `HUB_ALERT_SMTP_PASSWORD` | (empty) | Optional SMTP password |
+| `HUB_ALERT_SMTP_TLS` | `starttls` | `starttls`, `tls`, or `none` |
+| `HUB_ALERT_MAX_ATTEMPTS` | `5` | Maximum delivery attempts per channel before `failed` |
 
 ## Run
 
@@ -442,7 +461,7 @@ Upstream errors include `error.fields.upstream_status` and, when present,
 
 | Parameter | Description |
 | --- | --- |
-| `action` | `delete_workspace \| remove_member \| change_role \| trigger_autopilot` |
+| `action` | `delete_workspace \| remove_member \| change_role \| trigger_autopilot \| delete_account` |
 | `instance_id`, `workspace_id`, `request_id` | Exact-match filters |
 | `outcome` | `pending \| success \| failed \| unknown` |
 | `limit` | Default 50, max 500 (`0` selects default) |
@@ -453,6 +472,117 @@ always an array. Invalid filters/pagination return `400 invalid_query` with
 `error.fields`. The audit table is append-only: SQLite triggers reject any
 `DELETE` and any update of a terminal row; only `pending -> terminal`
 transitions are allowed. There are no mutation endpoints for the audit log.
+
+## Alerting (M4)
+
+After every completed poll cycle the poller hands all active anomalies
+(`autopilot_run_failed`, `runtime_offline`, `task_stale`) to the alert service.
+The service reconciles them against persisted `alert_incidents` in Hub SQLite:
+new (or re-activated) fingerprints create one `triggered` event with one
+pending `alert_deliveries` row per configured channel; incidents that disappear
+are marked resolved without a recovery notification; repeated cycles do not
+re-notify. `task_stale` uses `HUB_STALE_TASK_THRESHOLD` (default `24h`):
+`in_progress`/`blocked` issues whose `updated_at` (or `last_activity_at`) is
+older than the threshold.
+
+Channels (both optional; trigger events create deliveries only for configured
+channels; `skipped` appears only when a test explicitly requests an
+unconfigured channel, or when a channel is disabled after the event was
+created):
+
+- `side_chat`: posts a formatted alert message into a Multica chat session
+  (`POST /api/chat/sessions` + `POST /api/chat/sessions/{id}/messages`) using
+  the configured instance's owner PAT. If `HUB_ALERT_SIDE_CHAT_SESSION_ID` is
+  empty, Hub creates a session with `HUB_ALERT_SIDE_CHAT_TITLE` the first time
+  and caches its id in `alert_settings`. A cached session that was deleted or
+  archived upstream is recreated once. The configured agent **must be bound to
+  a runtime** in Multica; otherwise Multica rejects the send with
+  `409 agent_runtime_required` and the delivery is retried/failed with a hint.
+- `email`: Resend HTTP API (`/emails`, `Authorization: Bearer <key>`) when
+  `HUB_ALERT_RESEND_API_KEY` is set, otherwise SMTP (plain, STARTTLS or implicit
+  TLS). Bodies are plain text and never include secrets.
+
+Delivery retries use exponential backoff starting at `10s` (capped at `5m`)
+up to `HUB_ALERT_MAX_ATTEMPTS` (default 5); final state is
+`sent | failed | skipped`. Pending deliveries are persisted, so retries resume
+after a restart. Alert message text includes the instance, anomaly type,
+severity, title, detail, metadata and (when `HUB_PUBLIC_URL` is set) a Hub
+link.
+
+### Alert endpoints
+
+| Method | Path | Description |
+| --- | --- | --- |
+| `GET` | `/api/alerts` | List alert events newest first with deliveries and channel status. Filters: `instance_id`, `kind` (`triggered\|test`), `channel` (`side_chat\|email`), `status` (`pending\|sent\|failed\|skipped`), `limit`/`offset` |
+| `GET` | `/api/alert-incidents` | List incident state. Filters: `instance_id`, `type`, `severity` (`error\|warning`), `active` (`true\|false`), `limit`/`offset` |
+| `POST` | `/api/alerts/test` | Synchronously send a test notification. Body `{"channels":["side_chat","email"],"title":"…","detail":"…"}` (`channels` defaults to all configured channels). Returns `200 {"ok":bool,"event":{…},"results":[…]}`; `409 alert_channels_not_configured` when nothing is configured; `403 alerts_test_disabled_in_demo_mode` in demo mode; `422 validation_failed` for invalid input |
+
+`GET /api/alerts` response:
+`{"events":[…],"total":N,"limit":L,"offset":O,"channels":{"side_chat":{"configured":bool},"email":{"configured":bool,"provider":"resend|smtp","recipient_count":N}}}`.
+Each event carries `id`, `incident_fingerprint`, `kind`, instance/anomaly/
+subject metadata, `title`, `detail`, `metadata`, `created_at` and
+`deliveries` (`id`, `channel`, `status`, `attempts`, `last_error`,
+`next_attempt_at`, `created_at`, `updated_at`, `sent_at`). Channel status
+never includes secrets. When `channel` and `status` are combined, both must
+match the same delivery row. Invalid filters return `400 invalid_query`.
+
+## Site-wide account management (P1)
+
+Multica v0.16.0 has no `/api/users` REST endpoint, so account listing and
+soft-deletion connect directly to each managed instance's PostgreSQL database
+using the stored `db_*` credentials. Instances whose version gate is unknown or
+unsupported are skipped for writes / reported in `instance_errors` for reads.
+
+### `GET /api/accounts`
+
+Response: `{"accounts":[…],"total":N,"limit":L,"offset":O,"instance_errors":[…]}`.
+Query parameters: `instance_id(s)`, `workspace_id(s)`, `role(s)`
+(`owner|admin|member|guest`), `status(es)` (`active|deleted`), `q` (case-
+insensitive match on name, email, user id, or workspace name), `limit`
+(default 50, max 500), `offset`. Invalid values return `400 invalid_query`.
+
+Account fields: `id`, `instance_id`, `instance_name`, `name`, `email`,
+`avatar_url`, `status` (`active|deleted`), `deleted_at`, `created_at`,
+`updated_at`, `memberships` (each: `member_id` — the workspace member row id
+used by M3 write routes, `workspace_id`, `workspace_name`, `role`,
+`created_at`). Membership-based filters (`workspace_id(s)`, `role(s)`) are
+applied across all memberships. Accounts are sorted by `created_at DESC`,
+then `instance_id`, then `id`.
+
+`instance_errors` items: `{"instance_id","instance_name","code","message"}`
+with codes `version_not_supported`, `instance_unavailable`,
+`instance_credentials_invalid`, `instance_db_timeout`,
+`instance_db_unavailable`, `request_cancelled`. One failing instance does not
+fail the whole list.
+
+### `DELETE /api/instances/{instanceID}/accounts/{userID}`
+
+Request body:
+`{"confirm":{"action":"delete_account","user_id":"<userID>","email":"<account email>"}}`.
+
+- `confirm.email` must match the account's current email (case-insensitive).
+- In a single transaction Hub locks the user row `FOR UPDATE`, returns
+  `404 account_not_found` / `409 account_already_deleted` /
+  `422 confirmation_failed` as appropriate, then tombstones the account the
+  same way Multica's `TombstoneUser` does: sets `deleted_at`, clears personal
+  fields (`name`, `avatar_url`, profile, onboarding, waitlist, language,
+  timezone, github/git fields) and replaces the email with
+  `deleted-<id>@deleted.invalid`. It also revokes the user's
+  `personal_access_token`, `task_token`, `daemon_token`, `cli_login_code` and
+  `mcp_oauth_*` rows. The user row, authored content and workspace memberships
+  are kept (soft delete only; no hard delete).
+- All attempts are audited (`action=delete_account`, `target_type=account`,
+  `target_id=userID`, `target_name=confirm email`) with
+  `pending → success|failed|unknown`; success returns `204` and triggers an
+  immediate snapshot refresh. Demo mode returns
+  `403 management_disabled_in_demo_mode` without auditing or touching the DB.
+- Timeout/cancellation returns `504 instance_db_timeout` with
+  `error.fields.outcome=unknown` and audits `unknown`; other errors map to
+  `409 instance_unsupported`, `409 instance_credentials_invalid`,
+  `503 instance_db_unavailable`, `404 account_not_found`,
+  `409 account_already_deleted`, `422 confirmation_failed`.
+- Changing roles / removing members for an account continues to use the M3
+  workspace member routes with `memberships[].member_id`.
 
 ## Internal Go API (for M1-3 client, M1-5 REST API, M1-8 version detection)
 

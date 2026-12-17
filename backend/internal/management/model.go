@@ -11,6 +11,7 @@ const (
 	ActionRemoveMember     = "remove_member"
 	ActionChangeRole       = "change_role"
 	ActionTriggerAutopilot = "trigger_autopilot"
+	ActionDeleteAccount    = "delete_account"
 
 	OperatorHub = "hub"
 )

@@ -202,6 +202,17 @@ a {
   letter-spacing: 0.14em;
 }
 
+.sidebar-version {
+  margin-top: 2px;
+  font-size: 10.5px;
+  overflow-wrap: anywhere;
+}
+
+.sidebar-version code {
+  font-family: 'SFMono-Regular', Consolas, 'Liberation Mono', monospace;
+  color: var(--ink-soft);
+}
+
 .sidebar-account {
   display: grid;
   gap: 6px;

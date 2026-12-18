@@ -223,6 +223,10 @@ export interface AuthStatus {
   demo_mode: boolean
 }
 
+export interface DeploymentVersion {
+  version: string
+}
+
 export interface InstancesResponse {
   refreshed_at: string
   instances: InstanceSummary[]
@@ -427,6 +431,10 @@ export async function login(token: string): Promise<AuthStatus> {
 export async function logout(): Promise<AuthStatus> {
   const status = await requestJson<AuthStatus>('/api/auth/logout', { method: 'POST' })
   return normalizeAuthStatus(status)
+}
+
+export function fetchDeploymentVersion(signal?: AbortSignal): Promise<DeploymentVersion> {
+  return requestJson<DeploymentVersion>('/api/version', { signal })
 }
 
 export function fetchOverview(signal?: AbortSignal): Promise<Overview> {

@@ -41,6 +41,8 @@ var validActions = map[string]struct{}{
 	ActionChangeRole:       {},
 	ActionTriggerAutopilot: {},
 	ActionDeleteAccount:    {},
+	ActionLoginFailed:      {},
+	ActionLoginLocked:      {},
 }
 
 var validOutcomes = map[string]struct{}{
@@ -346,7 +348,7 @@ func (h *Handler) handleListAudit(w http.ResponseWriter, r *http.Request) {
 	fields := map[string]string{}
 	if filter.Action != "" {
 		if _, ok := validActions[filter.Action]; !ok {
-			fields["action"] = "must be one of delete_workspace, remove_member, change_role, trigger_autopilot, delete_account"
+			fields["action"] = "must be one of delete_workspace, remove_member, change_role, trigger_autopilot, delete_account, login_failed, login_locked"
 		}
 	}
 	if filter.Outcome != "" {

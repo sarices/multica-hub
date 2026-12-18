@@ -36,6 +36,14 @@ func (f *fakeInstanceProvider) Credentials(ctx context.Context, id string) (inst
 	return creds, nil
 }
 
+func allowPrivateTestHosts(notifier *SideChatNotifier) *SideChatNotifier {
+	notifier.newClient = func(cfg multica.Config) (ChatClient, error) {
+		cfg.AllowPrivateHosts = true
+		return multica.NewClient(cfg)
+	}
+	return notifier
+}
+
 type sideChatServerState struct {
 	mu             sync.Mutex
 	sessionCreates int
@@ -100,7 +108,7 @@ func TestSideChatNotifierReusesAndRecreatesSession(t *testing.T) {
 		AgentID:     "agent-1",
 		Title:       "Multica Hub 告警",
 	}
-	notifier := NewSideChatNotifier(cfg, instances, store, 5*time.Second, "https://hub.example.com")
+	notifier := allowPrivateTestHosts(NewSideChatNotifier(cfg, instances, store, 5*time.Second, "https://hub.example.com"))
 	if !notifier.Configured() || !notifier.ChannelStatus().Configured {
 		t.Fatalf("notifier should be configured")
 	}
@@ -154,9 +162,9 @@ func TestSideChatNotifierExplicitSessionAndErrors(t *testing.T) {
 		views: map[string]instance.View{"inst-1": {ID: "inst-1", Name: "demo", APIURL: server.URL}},
 		creds: map[string]instance.Credentials{"inst-1": {OwnerPAT: "mul_pat"}},
 	}
-	notifier := NewSideChatNotifier(config.SideChatConfig{
+	notifier := allowPrivateTestHosts(NewSideChatNotifier(config.SideChatConfig{
 		InstanceID: "inst-1", WorkspaceID: "ws-1", AgentID: "agent-1", SessionID: "explicit-1",
-	}, instances, store, 5*time.Second, "")
+	}, instances, store, 5*time.Second, ""))
 	if err := notifier.Send(context.Background(), Notification{Kind: EventTest, Title: "t"}); err != nil {
 		t.Fatalf("Send explicit: %v", err)
 	}

@@ -3,6 +3,8 @@ package httpapi
 import (
 	"encoding/json"
 	"net/http"
+
+	"github.com/sarices/multica-hub/backend/internal/httpx"
 )
 
 type Options struct {
@@ -22,6 +24,9 @@ type Server struct {
 type healthResponse struct {
 	Status  string `json:"status"`
 	Service string `json:"service"`
+}
+
+type versionResponse struct {
 	Version string `json:"version"`
 }
 
@@ -55,6 +60,7 @@ func New(options Options) (*Server, error) {
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/health", s.handleHealth)
+	mux.HandleFunc("/api/version", s.handleVersion)
 	mux.HandleFunc("/api", s.handleAPINotFound)
 	mux.HandleFunc("/api/", s.handleAPINotFound)
 
@@ -67,7 +73,7 @@ func (s *Server) Handler() http.Handler {
 		s.register(mux)
 	}
 
-	return mux
+	return httpx.SecurityHeaders()(mux)
 }
 
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
@@ -80,8 +86,16 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, r, http.StatusOK, healthResponse{
 		Status:  "ok",
 		Service: "multica-hub",
-		Version: s.version,
 	})
+}
+
+func (s *Server) handleVersion(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		w.Header().Set("Allow", "GET, HEAD")
+		writeError(w, r, http.StatusMethodNotAllowed, "method_not_allowed", "only GET and HEAD are supported")
+		return
+	}
+	writeJSON(w, r, http.StatusOK, versionResponse{Version: s.version})
 }
 
 func (s *Server) handleAPINotFound(w http.ResponseWriter, r *http.Request) {

@@ -11,6 +11,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/sarices/multica-hub/backend/internal/netguard"
 )
 
 const testToken = "test-owner-pat"
@@ -20,9 +22,10 @@ func newTestClient(t *testing.T, handler http.Handler) (*Client, *httptest.Serve
 	server := httptest.NewServer(handler)
 	t.Cleanup(server.Close)
 	client, err := NewClient(Config{
-		BaseURL:    server.URL,
-		Token:      testToken,
-		RetryDelay: -1,
+		BaseURL:           server.URL,
+		Token:             testToken,
+		RetryDelay:        -1,
+		AllowPrivateHosts: true,
 	})
 	if err != nil {
 		t.Fatalf("NewClient: %v", err)
@@ -75,6 +78,27 @@ func TestNewClientValidation(t *testing.T) {
 	}
 	if client.token != "pat" {
 		t.Fatalf("token was not trimmed")
+	}
+}
+
+func TestDefaultClientBlocksPrivateDestinations(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `[]`)
+	}))
+	t.Cleanup(server.Close)
+
+	client, err := NewClient(Config{
+		BaseURL:    server.URL,
+		Token:      testToken,
+		MaxRetries: -1,
+	})
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	_, err = client.ListWorkspaces(context.Background())
+	if !errors.Is(err, netguard.ErrBlockedAddress) {
+		t.Fatalf("ListWorkspaces error = %v, want netguard.ErrBlockedAddress", err)
 	}
 }
 
@@ -330,7 +354,7 @@ func TestMaxRetriesNegativeDisablesRetry(t *testing.T) {
 	})
 	server := httptest.NewServer(handler)
 	t.Cleanup(server.Close)
-	client, err := NewClient(Config{BaseURL: server.URL, Token: testToken, MaxRetries: -1, RetryDelay: -1})
+	client, err := NewClient(Config{BaseURL: server.URL, Token: testToken, MaxRetries: -1, RetryDelay: -1, AllowPrivateHosts: true})
 	if err != nil {
 		t.Fatalf("NewClient: %v", err)
 	}
@@ -459,9 +483,10 @@ func TestContextCancellation(t *testing.T) {
 	}))
 	t.Cleanup(server.Close)
 	slowClient, err := NewClient(Config{
-		BaseURL:    server.URL,
-		Token:      testToken,
-		RetryDelay: time.Hour,
+		BaseURL:           server.URL,
+		Token:             testToken,
+		RetryDelay:        time.Hour,
+		AllowPrivateHosts: true,
 	})
 	if err != nil {
 		t.Fatalf("NewClient: %v", err)

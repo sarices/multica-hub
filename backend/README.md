@@ -41,9 +41,10 @@ log retention).
 | `HUB_DB_PATH` | `<HUB_DATA_DIR>/multica-hub.db` | Hub SQLite database path |
 | `HUB_ENCRYPTION_KEY` | (empty) | 32-byte master key (hex or base64); takes precedence over key file |
 | `HUB_ENCRYPTION_KEY_FILE` | `<HUB_DATA_DIR>/master.key` | Master key file path |
-| `HUB_CORS_ORIGINS` | `*` | Comma-separated allowed origins (or `*`) |
+| `HUB_CORS_ORIGINS` | (empty) | Comma-separated allowed origins (or `*`); empty allows same-origin only and emits no `Access-Control-Allow-Origin` |
 | `HUB_STATIC_DIR` | (empty) | Built frontend directory served with SPA fallback when set |
-| `HUB_DEMO_MODE` | `false` | Demo mode skips login for all routes; management write routes are hard-rejected with `403` |
+| `HUB_DEMO_MODE` | `false` | Demo mode request; only effective when `HUB_ALLOW_DEMO_MODE=true`, otherwise the server runs in login mode and logs a warning |
+| `HUB_ALLOW_DEMO_MODE` | `false` | Second explicit switch required for demo mode; when both are true login is skipped for all routes and management write routes are hard-rejected with `403` |
 | `HUB_AUTH_TOKEN` | (empty) | Fixed login token; empty generates `<HUB_DATA_DIR>/auth-token` (0600) on first start |
 | `HUB_AUTH_LOCKOUT_MAX_FAILURES` | `5` | Consecutive failed logins from one client IP before that IP is locked (positive int; login mode only) |
 | `HUB_AUTH_LOCKOUT_DURATION` | `15m` | Login lockout duration (positive Go duration) |
@@ -84,7 +85,11 @@ go run ./cmd/server
 HUB_ENCRYPTION_KEY=$(openssl rand -hex 32) go run ./cmd/server
 ```
 
-Health check: `GET /api/health` → `{"status":"ok","service":"multica-hub","version":"dev"}`.
+Health check: `GET /api/health` → `{"status":"ok","service":"multica-hub"}` (no commit/version fingerprint). `GET /api/version` returns `{"version":"<VERSION>"}` and requires login outside demo mode.
+
+All responses carry `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: strict-origin-when-cross-origin` and a SPA-compatible `Content-Security-Policy`; HTTPS requests additionally receive `Strict-Transport-Security`.
+
+Instance `api_url` values and every outbound Multica API request (custom `DialContext`, preventing DNS rebinding) reject loopback, RFC1918 private, link-local/metadata (`169.254.169.254`), unspecified, multicast and reserved addresses. Tailscale CGNAT `100.64.0.0/10` is explicitly allowed. Hub SQLite database and `-wal`/`-shm` files are kept at mode `0600`.
 
 ## Authentication
 
@@ -137,8 +142,19 @@ and SPA routes remain reachable so the frontend can render its login page.
   are bucketed by `/64` so privacy-address rotation does not bypass the lock.
   `HUB_AUTH_LOCKOUT_ALLOWLIST` explicitly exempts break-glass admin IPs, and
   already-authenticated sessions stay valid while an IP is locked.
+- Failed logins and lock triggers are written to the audit log as
+  `action=login_failed` and `action=login_locked` (filterable via
+  `GET /api/audit-logs?action=...`). Entries record only client IP, time,
+  user agent, outcome and error code; the attempted token is never recorded.
 
 ## Instance registry REST API
+
+Instance `api_url` registration and updates reject hosts that resolve to
+loopback, RFC1918 private, link-local (including `169.254.169.254`),
+unspecified, multicast or reserved addresses. Tailscale CGNAT
+`100.64.0.0/10` is allowed. The same policy runs on every outbound request
+through a guarded `DialContext`, so DNS rebinding cannot reach internal
+addresses after registration. The error response never echoes resolved IPs.
 
 Base path: `/api/instances`.
 
@@ -628,7 +644,7 @@ Upstream errors include `error.fields.upstream_status` and, when present,
 
 | Parameter | Description |
 | --- | --- |
-| `action` | `delete_workspace \| remove_member \| change_role \| trigger_autopilot \| delete_account` |
+| `action` | `delete_workspace \| remove_member \| change_role \| trigger_autopilot \| delete_account \| login_failed \| login_locked` |
 | `instance_id`, `workspace_id`, `request_id` | Exact-match filters |
 | `outcome` | `pending \| success \| failed \| unknown` |
 | `limit` | Default 50, max 500 (`0` selects default) |

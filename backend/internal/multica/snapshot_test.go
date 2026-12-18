@@ -251,10 +251,11 @@ func TestFetchSnapshot(t *testing.T) {
 	server := httptest.NewServer(handler)
 	t.Cleanup(server.Close)
 	client, err := NewClient(Config{
-		BaseURL:       server.URL,
-		Token:         testToken,
-		RetryDelay:    -1,
-		IssuePageSize: 2,
+		BaseURL:           server.URL,
+		Token:             testToken,
+		RetryDelay:        -1,
+		IssuePageSize:     2,
+		AllowPrivateHosts: true,
 	})
 	if err != nil {
 		t.Fatalf("NewClient: %v", err)
@@ -506,11 +507,12 @@ func TestListIssuesPaginationGuard(t *testing.T) {
 		server := httptest.NewServer(handler)
 		t.Cleanup(server.Close)
 		client, err := NewClient(Config{
-			BaseURL:       server.URL,
-			Token:         testToken,
-			RetryDelay:    -1,
-			IssuePageSize: 2,
-			MaxIssuePages: 1,
+			BaseURL:           server.URL,
+			Token:             testToken,
+			RetryDelay:        -1,
+			IssuePageSize:     2,
+			MaxIssuePages:     1,
+			AllowPrivateHosts: true,
 		})
 		if err != nil {
 			t.Fatalf("NewClient: %v", err)
@@ -531,10 +533,11 @@ func TestListIssuesPaginationGuard(t *testing.T) {
 		server := httptest.NewServer(handler)
 		t.Cleanup(server.Close)
 		client, err := NewClient(Config{
-			BaseURL:       server.URL,
-			Token:         testToken,
-			RetryDelay:    -1,
-			IssuePageSize: 2,
+			BaseURL:           server.URL,
+			Token:             testToken,
+			RetryDelay:        -1,
+			IssuePageSize:     2,
+			AllowPrivateHosts: true,
 		})
 		if err != nil {
 			t.Fatalf("NewClient: %v", err)
@@ -623,6 +626,7 @@ func TestFetchSnapshotAutopilotRunPagination(t *testing.T) {
 			RetryDelay:                   -1,
 			MaxAutopilotRunsPerAutopilot: -1,
 			AutopilotRunLookback:         -1,
+			AllowPrivateHosts:            true,
 		})
 		if err != nil {
 			t.Fatalf("NewClient: %v", err)
@@ -650,6 +654,7 @@ func TestFetchSnapshotAutopilotRunPagination(t *testing.T) {
 			RetryDelay:                   -1,
 			MaxAutopilotRunsPerAutopilot: 120,
 			AutopilotRunLookback:         -1,
+			AllowPrivateHosts:            true,
 		})
 		if err != nil {
 			t.Fatalf("NewClient: %v", err)
@@ -677,6 +682,7 @@ func TestFetchSnapshotAutopilotRunPagination(t *testing.T) {
 			Token:                        testToken,
 			RetryDelay:                   -1,
 			MaxAutopilotRunsPerAutopilot: -1,
+			AllowPrivateHosts:            true,
 		})
 		if err != nil {
 			t.Fatalf("NewClient: %v", err)
@@ -704,6 +710,7 @@ func TestFetchSnapshotAutopilotRunPagination(t *testing.T) {
 			Token:                        testToken,
 			RetryDelay:                   -1,
 			MaxAutopilotRunsPerAutopilot: -1,
+			AllowPrivateHosts:            true,
 		})
 		if err != nil {
 			t.Fatalf("NewClient: %v", err)
@@ -756,6 +763,7 @@ func TestListAutopilotRunsPaginationGuard(t *testing.T) {
 		RetryDelay:                   -1,
 		MaxAutopilotRunsPerAutopilot: -1,
 		AutopilotRunLookback:         -1,
+		AllowPrivateHosts:            true,
 	})
 	if err != nil {
 		t.Fatalf("NewClient: %v", err)

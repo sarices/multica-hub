@@ -55,12 +55,12 @@ export function describeManagementError(error: unknown): ManagementErrorInfo {
     case 'management_disabled_in_demo_mode':
       title = 'Demo 模式禁止写操作'
       description =
-        '当前 Hub 运行在 Demo 模式（HUB_DEMO_MODE=true），所有管理写接口均已禁用。请切换为非 Demo 模式并登录后再操作。'
+        '当前 Hub 运行在 Demo 模式（HUB_DEMO_MODE 与 HUB_ALLOW_DEMO_MODE 均为 true），所有管理写接口均已禁用。请切换为非 Demo 模式并登录后再操作。'
       break
     case 'alerts_test_disabled_in_demo_mode':
       title = 'Demo 模式禁止发送测试告警（403）'
       description =
-        '当前 Hub 运行在 Demo 模式（HUB_DEMO_MODE=true），测试发送接口已禁用。请关闭 Demo 模式并登录后再发送测试通知。'
+        '当前 Hub 运行在 Demo 模式（HUB_DEMO_MODE 与 HUB_ALLOW_DEMO_MODE 均为 true），测试发送接口已禁用。请关闭 Demo 模式并登录后再发送测试通知。'
       break
     case 'alert_channels_not_configured':
       title = '未配置任何告警渠道（409）'

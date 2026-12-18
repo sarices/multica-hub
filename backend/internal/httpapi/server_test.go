@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"crypto/tls"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -60,13 +61,75 @@ func TestHealth(t *testing.T) {
 	if got := response.Header().Get("Cache-Control"); got != "no-store" {
 		t.Fatalf("Cache-Control = %q, want no-store", got)
 	}
+	if got := response.Header().Get("X-Content-Type-Options"); got != "nosniff" {
+		t.Fatalf("X-Content-Type-Options = %q, want nosniff", got)
+	}
+	if got := response.Header().Get("X-Frame-Options"); got != "DENY" {
+		t.Fatalf("X-Frame-Options = %q, want DENY", got)
+	}
+	if got := response.Header().Get("Referrer-Policy"); got != "strict-origin-when-cross-origin" {
+		t.Fatalf("Referrer-Policy = %q", got)
+	}
+	if got := response.Header().Get("Content-Security-Policy"); got == "" {
+		t.Fatal("Content-Security-Policy is empty")
+	}
+	if got := response.Header().Get("Strict-Transport-Security"); got != "" {
+		t.Fatalf("Strict-Transport-Security on HTTP = %q, want empty", got)
+	}
 
-	var body healthResponse
+	var body map[string]any
 	if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
 		t.Fatalf("decode response: %v", err)
 	}
-	if body.Status != "ok" || body.Service != "multica-hub" || body.Version != "test" {
+	if body["status"] != "ok" || body["service"] != "multica-hub" || len(body) != 2 {
 		t.Fatalf("body = %+v", body)
+	}
+	if _, ok := body["version"]; ok {
+		t.Fatalf("health response leaked version: %+v", body)
+	}
+}
+
+func TestHealthSecurityHeadersOverHTTPS(t *testing.T) {
+	handler := testHandler(t, "")
+	request := httptest.NewRequest(http.MethodGet, "/api/health", nil)
+	request.TLS = &tls.ConnectionState{}
+	response := httptest.NewRecorder()
+
+	handler.ServeHTTP(response, request)
+
+	if got := response.Header().Get("Strict-Transport-Security"); got != "max-age=31536000; includeSubDomains" {
+		t.Fatalf("Strict-Transport-Security = %q", got)
+	}
+}
+
+func TestVersionEndpoint(t *testing.T) {
+	handler := testHandler(t, "")
+	request := httptest.NewRequest(http.MethodGet, "/api/version", nil)
+	response := httptest.NewRecorder()
+
+	handler.ServeHTTP(response, request)
+
+	if response.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d", response.Code, http.StatusOK)
+	}
+	var body versionResponse
+	if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if body.Version != "test" {
+		t.Fatalf("version = %q, want test", body.Version)
+	}
+}
+
+func TestVersionEndpointRejectsWrites(t *testing.T) {
+	handler := testHandler(t, "")
+	request := httptest.NewRequest(http.MethodPost, "/api/version", nil)
+	response := httptest.NewRecorder()
+
+	handler.ServeHTTP(response, request)
+
+	if response.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("status = %d, want %d", response.Code, http.StatusMethodNotAllowed)
 	}
 }
 

@@ -135,7 +135,8 @@ func Recover(logger *log.Logger) func(http.Handler) http.Handler {
 }
 
 // CORS allows configured origins. A "*" entry allows any origin (without
-// credentials, which this API does not use).
+// credentials, which this API does not use). An empty origin list allows
+// same-origin requests only and never emits Access-Control-Allow-Origin.
 func CORS(origins []string) func(http.Handler) http.Handler {
 	allowAll := false
 	allowed := make(map[string]struct{}, len(origins))
@@ -164,6 +165,48 @@ func CORS(origins []string) func(http.Handler) http.Handler {
 				w.WriteHeader(http.StatusNoContent)
 				return
 			}
+			next.ServeHTTP(w, r)
+		})
+	}
+}
+
+const contentSecurityPolicy = "default-src 'self'; " +
+	"script-src 'self'; " +
+	"style-src 'self' 'unsafe-inline'; " +
+	"img-src 'self' data: blob:; " +
+	"font-src 'self' data:; " +
+	"connect-src 'self'; " +
+	"object-src 'none'; " +
+	"base-uri 'self'; " +
+	"frame-ancestors 'none'; " +
+	"form-action 'self'"
+
+// IsHTTPSRequest reports whether the request reached the server over HTTPS,
+// either directly or through a TLS-terminating proxy.
+func IsHTTPSRequest(r *http.Request) bool {
+	if r.TLS != nil {
+		return true
+	}
+	proto := r.Header.Get("X-Forwarded-Proto")
+	if idx := strings.IndexByte(proto, ','); idx >= 0 {
+		proto = proto[:idx]
+	}
+	return strings.EqualFold(strings.TrimSpace(proto), "https")
+}
+
+// SecurityHeaders adds baseline security response headers to every response.
+// Strict-Transport-Security is only emitted for HTTPS requests.
+func SecurityHeaders() func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			header := w.Header()
+			if IsHTTPSRequest(r) {
+				header.Set("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+			}
+			header.Set("Content-Security-Policy", contentSecurityPolicy)
+			header.Set("X-Frame-Options", "DENY")
+			header.Set("Referrer-Policy", "strict-origin-when-cross-origin")
+			header.Set("X-Content-Type-Options", "nosniff")
 			next.ServeHTTP(w, r)
 		})
 	}

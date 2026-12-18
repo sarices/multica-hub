@@ -2,7 +2,7 @@
 
 面向自建 Multica 实例的独立多实例管理后台。仓库采用 `backend/` + `web/` 的 monorepo 结构：后端使用 Go，前端使用 React + Vite。
 
-当前后端提供健康检查、实例注册表、60 秒轮询缓存（含异常检测）、只读的仪表盘查询 API（总览 / 实例 / 任务 / autopilot 运行 / 运行时等）、token 登录认证、M3 管理写操作代理与审计日志（删工作区 / 移除成员 / 改角色 / 重触发 autopilot）、M4 异常告警（side chat + 邮件，卡住阈值默认 24h）、P1 全站账号管理（跨实例账号列表、改角色 / 移除成员复用 M3 接口、账号软删除）、M5 全局搜索与任务 / Autopilot 运行记录 CSV 导出接口，以及 M6 安全加固（登录失败按 IP 锁定、审计日志默认保留 90 天并自动清理）。非 demo 模式请使用强 token 并优先通过 HTTPS 访问。
+当前后端提供健康检查、实例注册表、60 秒轮询缓存（含异常检测）、只读的仪表盘查询 API（总览 / 实例 / 任务 / autopilot 运行 / 运行时等）、token 登录认证、M3 管理写操作代理与审计日志（删工作区 / 移除成员 / 改角色 / 重触发 autopilot）、M4 异常告警（side chat + 邮件，卡住阈值默认 24h）、P1 全站账号管理（跨实例账号列表、改角色 / 移除成员复用 M3 接口、账号软删除）、M5 全局搜索与任务 / Autopilot 运行记录 CSV 导出接口，M6 安全加固（登录失败按 IP 锁定、审计日志默认保留 90 天并自动清理），以及 M7 安全加固二期（安全响应头、实例 URL 防 SSRF、CORS 默认同源、登录失败/锁定审计、demo 双开关、SQLite 0600、健康检查去版本）。非 demo 模式请使用强 token 并优先通过 HTTPS 访问。
 
 ## 目录结构
 
@@ -66,7 +66,7 @@ curl http://localhost:8080/api/health
 预期响应：
 
 ```json
-{"status":"ok","service":"multica-hub","version":"dev"}
+{"status":"ok","service":"multica-hub"}
 ```
 
 ### 2. 启动前端
@@ -144,7 +144,7 @@ Compose 以只读根文件系统（`/data` 卷可写）、`no-new-privileges` �
 - 前端源码不会上传到 atelier：`deploy/deploy-to-atelier.sh` 用 `rsync` 同步仓库时只带 `web/dist/`，并把 atelier 上遗留的前端源码目录清理掉，部署前校验远端 `web/` 下只有 `dist`。
 - 后端仍在 atelier 上构建：同步会用 `deploy/atelier/docker-compose.yml` 更新 `/data/docker/multica-hub/docker-compose.yml`，以 `VERSION=<commit SHA>` 使用 `deploy/atelier/Dockerfile` 执行 `docker compose build`（仅编译 Go 后端并复制 Runner 产出的 `web/dist`）和 `docker compose up -d --remove-orphans`，重建并重启 `multica-hub` 容器。
 - 部署不会覆盖 atelier 上已有的 `/data/docker/multica-hub/.env` 和 `/data/docker/multica-hub/data/`；脚本会校验部署前后 `.env` 的 SHA-256 保持一致。
-- 部署完成前在 atelier 本机做健康检查（最多等待 90 秒）：`GET http://100.79.24.69:3100/api/health` 返回 `status=ok` 且 `version` 等于本次提交 SHA、`GET /api/overview` 返回 200（demo 模式）或 401（非 demo 模式未登录，代表认证中间件已生效）、`GET /` 返回 200。任一检查失败时 Action 明确报错并输出 `docker compose ps` 与最近 100 行容器日志。
+- 部署完成前在 atelier 本机做健康检查（最多等待 90 秒）：`GET http://100.79.24.69:3100/api/health` 返回 `status=ok` 且 `service=multica-hub`、`GET /api/overview` 返回 200（demo 模式）或 401（非 demo 模式未登录，代表认证中间件已生效）、`GET /` 返回 200。任一检查失败时 Action 明确报错并输出 `docker compose ps` 与最近 100 行容器日志。
 - atelier 上 Hub 是单容器（后端 API 与前端静态资源同进程），监听 Tailscale IP `100.79.24.69:3100`；同机 demo 实例的后端 8080 / 前端 3000 属于 demo 自己的 compose 栈，不在本次部署的健康检查范围内。
 - SSH 主机公钥固定在同仓库的 `.github/atelier_known_hosts`，工作流不使用 `ssh-keyscan`（避免触发 atelier 的 fail2ban）。
 
@@ -194,9 +194,10 @@ gh workflow run deploy-atelier.yml -R sarices/multica-hub --ref main
 | `HUB_DB_PATH` | `<HUB_DATA_DIR>/multica-hub.db` | Hub 自身 SQLite 数据库路径 |
 | `HUB_ENCRYPTION_KEY` | 空 | 32 字节 master key（hex 或 base64），优先于 key 文件；生产建议由密钥管理注入 |
 | `HUB_ENCRYPTION_KEY_FILE` | `<HUB_DATA_DIR>/master.key` | master key 文件路径；为空时首次启动自动生成 `0600` 文件 |
-| `HUB_CORS_ORIGINS` | `*` | 允许的跨域来源，逗号分隔或 `*` |
+| `HUB_CORS_ORIGINS` | 空 | 允许的跨域来源，逗号分隔或 `*`；为空时仅允许同源，外部 Origin 不会收到 `Access-Control-Allow-Origin` |
 | `HUB_STATIC_DIR` | 空 | 前端构建产物目录；为空时仅提供 API |
-| `HUB_DEMO_MODE` | `false` | `true` 时跳过登录（demo 模式，且 M3 写接口固定返回 403）；`false` 时除 `/api/health` 与 `/api/auth/login` 外的 `/api/*` 都需要登录 |
+| `HUB_DEMO_MODE` | `false` | 与 `HUB_ALLOW_DEMO_MODE=true` 同时为 `true` 时才进入 demo 模式（跳过登录，且 M3 写接口固定返回 403）；仅本项为 `true` 时强制按登录模式运行并打印启动告警 |
+| `HUB_ALLOW_DEMO_MODE` | `false` | demo 模式第二道开关：必须显式为 `true` 才允许 `HUB_DEMO_MODE=true` 生效 |
 | `HUB_AUTH_TOKEN` | 空 | 登录 token；为空时首次启动自动生成 32 字节随机 token，保存到 `<HUB_DATA_DIR>/auth-token`（0600）并在日志中打印一次 |
 | `HUB_AUTH_LOCKOUT_MAX_FAILURES` | `5` | 同一客户端 IP 连续登录失败多少次后锁定（正整数；仅非 demo 登录模式生效） |
 | `HUB_AUTH_LOCKOUT_DURATION` | `15m` | 登录失败锁定持续时间（正 Go duration） |
@@ -229,7 +230,7 @@ gh workflow run deploy-atelier.yml -R sarices/multica-hub --ref main
 | `VITE_API_PROXY_TARGET` | `http://127.0.0.1:8080` | Vite 开发服务器代理目标 |
 | `HUB_PORT` | `8080` | Compose 映射到宿主机的端口 |
 | `HUB_TAG` | `local` | Compose 本地镜像标签 |
-| `VERSION` | `dev` | 构建时注入健康检查响应的版本号 |
+| `VERSION` | `dev` | 构建时注入的部署版本号，登录后通过 `GET /api/version` 与侧边栏底部展示 |
 | `TZ` | `Asia/Shanghai` | 容器时区 |
 
 设置 `HUB_STATIC_DIR` 时目录必须存在且包含 `index.html`，否则服务启动失败。
@@ -247,10 +248,17 @@ gh workflow run deploy-atelier.yml -R sarices/multica-hub --ref main
 ```json
 {
   "status": "ok",
-  "service": "multica-hub",
-  "version": "dev"
+  "service": "multica-hub"
 }
 ```
+
+### `GET /api/version`
+
+返回当前部署版本（`{"version":"<VERSION>"}`），支持 `GET` 与 `HEAD`；非 demo 模式下需要登录，前端在侧边栏底部展示。健康检查不再暴露完整 commit SHA。
+
+### 安全响应头
+
+所有响应统一附带 `X-Content-Type-Options: nosniff`、`X-Frame-Options: DENY`、`Referrer-Policy: strict-origin-when-cross-origin`、`Content-Security-Policy`（允许 SPA 自身脚本/样式与同源 API，样式内联以适应 React 行内样式）；仅 HTTPS 请求（TLS 或 `X-Forwarded-Proto: https`）附带 `Strict-Transport-Security`。
 
 未知的 `/api/*` 路径返回 JSON 404，不会落入前端 SPA 回退：
 
@@ -275,6 +283,7 @@ gh workflow run deploy-atelier.yml -R sarices/multica-hub --ref main
 
 - Token 校验使用常量时间比较；未配置 `HUB_AUTH_TOKEN` 时会在首次启动生成并持久化到 `<HUB_DATA_DIR>/auth-token`（`0600`），重启后复用，且仅在生成当次启动日志中打印一次。
 - 登录失败锁定（非 demo 模式）：同一客户端 IP 连续 5 次错误 token 后锁定 15 分钟（可通过 `HUB_AUTH_LOCKOUT_MAX_FAILURES` / `HUB_AUTH_LOCKOUT_DURATION` 配置），失败计数与锁定截止时间持久化在 Hub SQLite `login_lockouts` 表，重启不丢；成功登录会清零该 IP 的失败计数。锁定期间即使提交正确 token 也返回 `429 login_locked`，响应头带 `Retry-After`（剩余秒数），`error.message` 含可读剩余时间（如“请在 14 分 59 秒后重试”），`error.fields` 含 `retry_after_seconds` 与 `locked_until`；15 分钟到期后自动恢复并从 0 重新计数。demo 模式跳过登录，不适用锁定。
+- 登录失败审计：每次失败登录写入审计日志 `action=login_failed`，触发锁定追加 `action=login_locked`（均可通过 `GET /api/audit-logs?action=...` 筛选）；仅记录客户端 IP、时间、User-Agent、结果与错误码，绝不记录尝试的 token 值。
 - 锁定按客户端 IP 计数而非按 token：连接对端默认即客户端 IP，`X-Forwarded-For` 仅在连接对端属于 `HUB_TRUSTED_PROXIES` 时才被采用（从右向左跳过受信代理，取第一个非受信地址，防止伪造左侧条目“换 IP”绕过，也避免反代后全员共用代理 IP 而误锁管理员）；IPv6 按 `/64` 前缀归并以防轮换隐私地址。`HUB_AUTH_LOCKOUT_ALLOWLIST` 可显式豁免管理员 IP，已有登录会话在锁定期间不受影响。
 - 会话保存在服务端内存中（30 天过期），服务重启后需要重新登录。
 - `Secure` cookie 属性仅在 HTTPS 请求（`X-Forwarded-Proto: https` 或直接 TLS）时添加，Tailscale 明文 HTTP 访问仍可登录。
@@ -299,6 +308,10 @@ Hub 自身管理多个自建 Multica 实例，写操作只作用于 Hub 的实�
 | `DELETE` | `/api/instances/{id}` | 移除实例 |
 
 `owner_pat` 与 `db_password` 只写不读，任何响应都只返回 `has_owner_pat` / `has_db_password`，不返回明文。
+
+API URL 防 SSRF：注册/修改实例时以及每次出站请求（自定义 DialContext，防 DNS 重绑定）都会校验目标地址，拒绝回环、RFC1918 私网、链路本地/云元数据（含 `169.254.169.254`）、未指定、组播与保留地址；`100.64.0.0/10`（Tailscale CGNAT）明确放行，demo 实例 `http://100.79.24.69:8080` 不受影响。校验失败仅返回通用 `api_url` 错误，不回显解析到的内网地址。
+
+Hub 自身 SQLite 主库及 `-wal`/`-shm` 文件创建与启动时统一收紧为 `0600`（仅属主可读写）。
 
 ### 只读仪表盘查询 API
 
@@ -406,5 +419,5 @@ cd web && npm run typecheck && npm run build
 - 若显式配置 `HUB_ENCRYPTION_KEY`，部署时保持稳定；更换密钥会导致已存凭据无法解密。
 - 前端为 SPA，后端对非 `/api/*` 的 GET/HEAD 请求回退到 `index.html`；缺失的静态资源直接返回 404。
 - 健康检查使用 `/api/health`，Compose 默认每 15 秒检查一次。
-- atelier 部署配置（`deploy/atelier/docker-compose.yml`）现已设置 `HUB_DEMO_MODE: "false"`（M3 写接口在 demo 模式下会被 403 拒绝）；部署前请在 atelier 的 `/data/docker/multica-hub/.env` 配置 `HUB_AUTH_TOKEN`（或读取 `<HUB_DATA_DIR>/auth-token` 中自动生成的 token）以登录。
+- atelier 部署配置（`deploy/atelier/docker-compose.yml`）现已设置 `HUB_DEMO_MODE: "false"`（demo 模式还需 `HUB_ALLOW_DEMO_MODE=true` 才生效，M3 写接口在 demo 模式下会被 403 拒绝）；部署前请在 atelier 的 `/data/docker/multica-hub/.env` 配置 `HUB_AUTH_TOKEN`（或读取 `<HUB_DATA_DIR>/auth-token` 中自动生成的 token）以登录。
 - M4 告警需要在 `.env` 配置 side chat 与/或邮件渠道后才会投递；两侧均未配置时服务正常运行但不发送通知（`GET /api/alerts` 的 `channels` 可确认）。side chat 使用的 Multica agent 必须绑定 runtime；邮件密钥只放在 `.env`，不要提交到仓库或写入评论。

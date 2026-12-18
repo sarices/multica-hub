@@ -53,7 +53,8 @@ func TestLoadBackendDefaults(t *testing.T) {
 	for _, key := range []string{
 		"HUB_ADDR", "HUB_STATIC_DIR", "HUB_DATA_DIR", "HUB_DB_PATH",
 		"HUB_ENCRYPTION_KEY", "HUB_ENCRYPTION_KEY_FILE", "HUB_CORS_ORIGINS",
-		"HUB_POLL_INTERVAL", "HUB_REQUEST_TIMEOUT", "HUB_DEMO_MODE", "HUB_AUTH_TOKEN",
+		"HUB_POLL_INTERVAL", "HUB_REQUEST_TIMEOUT", "HUB_DEMO_MODE",
+		"HUB_ALLOW_DEMO_MODE", "HUB_AUTH_TOKEN",
 	} {
 		t.Setenv(key, "")
 	}
@@ -68,10 +69,10 @@ func TestLoadBackendDefaults(t *testing.T) {
 	if cfg.PollInterval != 60*time.Second || cfg.RequestTimeout != 15*time.Second {
 		t.Fatalf("timeouts = %v / %v", cfg.PollInterval, cfg.RequestTimeout)
 	}
-	if len(cfg.CORSOrigins) != 1 || cfg.CORSOrigins[0] != "*" {
-		t.Fatalf("CORSOrigins = %v, want [*]", cfg.CORSOrigins)
+	if len(cfg.CORSOrigins) != 0 {
+		t.Fatalf("CORSOrigins = %v, want empty (same-origin only)", cfg.CORSOrigins)
 	}
-	if cfg.DemoMode {
+	if cfg.DemoMode || cfg.DemoModeRequested {
 		t.Fatalf("DemoMode = true, want false by default")
 	}
 	if cfg.AuthToken != "" {
@@ -89,6 +90,7 @@ func TestLoadBackendCustomSettings(t *testing.T) {
 	t.Setenv("HUB_POLL_INTERVAL", "30s")
 	t.Setenv("HUB_REQUEST_TIMEOUT", "5s")
 	t.Setenv("HUB_DEMO_MODE", "true")
+	t.Setenv("HUB_ALLOW_DEMO_MODE", "true")
 	t.Setenv("HUB_AUTH_TOKEN", "  test-token  ")
 
 	cfg, err := Load()
@@ -108,7 +110,7 @@ func TestLoadBackendCustomSettings(t *testing.T) {
 	if cfg.PollInterval != 30*time.Second || cfg.RequestTimeout != 5*time.Second {
 		t.Fatalf("timeouts = %v / %v", cfg.PollInterval, cfg.RequestTimeout)
 	}
-	if !cfg.DemoMode {
+	if !cfg.DemoMode || !cfg.DemoModeRequested {
 		t.Fatalf("DemoMode = false, want true")
 	}
 	if cfg.AuthToken != "test-token" {
@@ -132,6 +134,46 @@ func TestLoadRejectsInvalidDemoMode(t *testing.T) {
 	t.Setenv("HUB_DEMO_MODE", "maybe")
 	if _, err := Load(); err == nil {
 		t.Fatal("Load() accepted invalid HUB_DEMO_MODE")
+	}
+	t.Setenv("HUB_DEMO_MODE", "true")
+	t.Setenv("HUB_ALLOW_DEMO_MODE", "maybe")
+	if _, err := Load(); err == nil {
+		t.Fatal("Load() accepted invalid HUB_ALLOW_DEMO_MODE")
+	}
+}
+
+func TestDemoModeRequiresBothSwitches(t *testing.T) {
+	t.Setenv("HUB_ALLOW_DEMO_MODE", "")
+	t.Setenv("HUB_DEMO_MODE", "true")
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load() error = %v", err)
+	}
+	if cfg.DemoMode {
+		t.Fatal("DemoMode = true with only HUB_DEMO_MODE=true, want false")
+	}
+	if !cfg.DemoModeRequested {
+		t.Fatal("DemoModeRequested = false, want true")
+	}
+
+	t.Setenv("HUB_DEMO_MODE", "false")
+	t.Setenv("HUB_ALLOW_DEMO_MODE", "true")
+	cfg, err = Load()
+	if err != nil {
+		t.Fatalf("Load() error = %v", err)
+	}
+	if cfg.DemoMode {
+		t.Fatal("DemoMode = true with only HUB_ALLOW_DEMO_MODE=true, want false")
+	}
+
+	t.Setenv("HUB_DEMO_MODE", "true")
+	t.Setenv("HUB_ALLOW_DEMO_MODE", "true")
+	cfg, err = Load()
+	if err != nil {
+		t.Fatalf("Load() error = %v", err)
+	}
+	if !cfg.DemoMode {
+		t.Fatal("DemoMode = false with both switches enabled, want true")
 	}
 }
 

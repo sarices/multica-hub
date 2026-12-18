@@ -3,80 +3,81 @@ set -euo pipefail
 
 # Deploy Multica Hub to atelier (same host as the demo Multica instance).
 # atelier keeps /data/docker/multica-hub as plain files rather than a git
-# checkout, so the source tree is synced to src/ and the existing top-level
-# .env and data/ directory are left untouched. The frontend must already be
-# built (web/dist) before running this script; only web/dist is synced to
-# atelier and the backend image is built there from deploy/atelier/Dockerfile.
-# Usage: deploy/deploy-to-atelier.sh [ssh-host]
+# checkout. The complete image (frontend + backend) is pulled from GitHub
+# Container Registry by immutable tag, and the existing top-level .env and
+# data/ directory are left untouched. Nothing is built on atelier.
+# Usage: deploy/deploy-to-atelier.sh [ssh-host] [image-tag]
+#   image-tag may also be provided via HUB_IMAGE_TAG.
 HOST="${1:-atelier}"
+IMAGE_TAG="${2:-${HUB_IMAGE_TAG:-}}"
 REMOTE_DIR="/data/docker/multica-hub"
+IMAGE_REPO="ghcr.io/sarices/multica-hub"
 HEALTH_URL="${HUB_HEALTH_URL:-http://100.79.24.69:3100}"
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-
-VERSION="${VERSION:-$(git -C "$REPO_DIR" rev-parse --short HEAD 2>/dev/null || echo dev)}"
 
 fail() {
   echo "error: $*" >&2
   exit 1
 }
 
-test -f "${REPO_DIR}/web/dist/index.html" || fail "frontend build output web/dist/index.html is missing; run 'cd web && npm ci && npm run build' before deploying"
-command -v rsync >/dev/null 2>&1 || fail "rsync is required locally to deploy"
+test -n "$IMAGE_TAG" || fail "image tag is required (pass [image-tag] or set HUB_IMAGE_TAG)"
+if [[ "$IMAGE_TAG" == "latest" ]]; then
+  fail "refusing to deploy 'latest' to production; use an immutable tag such as sha-<short sha> or vX.Y.Z"
+fi
+printf '%s' "$IMAGE_TAG" | grep -Eq '^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$' || fail "invalid image tag: '$IMAGE_TAG'"
+
+test -f "${REPO_DIR}/deploy/atelier/docker-compose.yml" || fail "deploy/atelier/docker-compose.yml is missing"
 
 echo "==> Checking prerequisites on ${HOST}"
 ssh -o ConnectTimeout=15 "$HOST" "set -eu
   test -f '${REMOTE_DIR}/.env' || { echo 'error: ${REMOTE_DIR}/.env is missing; refusing to deploy without existing .env' >&2; exit 1; }
   command -v docker >/dev/null 2>&1 || { echo 'error: docker is not installed on atelier' >&2; exit 1; }
   docker compose version >/dev/null 2>&1 || { echo 'error: docker compose plugin is not installed on atelier' >&2; exit 1; }
-  command -v rsync >/dev/null 2>&1 || { echo 'error: rsync is not installed on atelier' >&2; exit 1; }
-  mkdir -p '${REMOTE_DIR}/src' '${REMOTE_DIR}/data'
+  mkdir -p '${REMOTE_DIR}/data'
 "
 
 ENV_HASH_BEFORE="$(ssh -o ConnectTimeout=15 "$HOST" "sha256sum '${REMOTE_DIR}/.env' | awk '{print \$1}'")"
 
-echo "==> Syncing repository to ${HOST}:${REMOTE_DIR}/src (VERSION=${VERSION})"
-rsync -az --delete \
-  --include '/web/dist/' \
-  --include '/web/dist/***' \
-  --exclude '/web/*' \
-  --exclude '.git' \
-  --exclude '.github' \
-  --exclude '.DS_Store' \
-  --exclude 'node_modules' \
-  --exclude 'bin' \
-  --exclude 'data' \
-  --exclude 'coverage' \
-  --exclude '.env' \
-  --exclude '*.log' \
-  -e "ssh -o BatchMode=yes -o ConnectTimeout=15" \
-  "${REPO_DIR}/" "${HOST}:${REMOTE_DIR}/src/"
-
-echo "==> Verifying only built frontend assets are present on ${HOST}"
-ssh -o ConnectTimeout=15 "$HOST" "set -eu
-  test -f '${REMOTE_DIR}/src/web/dist/index.html' || { echo 'error: web/dist/index.html missing on atelier' >&2; exit 1; }
-  find '${REMOTE_DIR}/src/web' -mindepth 1 -maxdepth 1 ! -name dist -exec rm -rf {} +
-  if find '${REMOTE_DIR}/src/web' -mindepth 1 -maxdepth 1 ! -name dist | grep -q .; then
-    echo 'error: unexpected frontend source files present on atelier' >&2
-    exit 1
-  fi
-  test -f '${REMOTE_DIR}/src/deploy/atelier/Dockerfile' || { echo 'error: atelier backend Dockerfile missing' >&2; exit 1; }
-"
-
 echo "==> Installing atelier compose file"
-ssh -o ConnectTimeout=15 "$HOST" "install -m 644 '${REMOTE_DIR}/src/deploy/atelier/docker-compose.yml' '${REMOTE_DIR}/docker-compose.yml'"
+ssh -o ConnectTimeout=15 "$HOST" "set -eu
+  tmp=\"\$(mktemp '${REMOTE_DIR}/docker-compose.yml.XXXXXX')\"
+  cat > \"\$tmp\"
+  chmod 644 \"\$tmp\"
+  mv \"\$tmp\" '${REMOTE_DIR}/docker-compose.yml'
+" < "${REPO_DIR}/deploy/atelier/docker-compose.yml"
 
-echo "==> Building and restarting multica-hub"
-ssh -o ConnectTimeout=15 "$HOST" "VERSION=$(printf '%q' "$VERSION") HEALTH_URL=$(printf '%q' "$HEALTH_URL") bash -s" <<'REMOTE'
+echo "==> Pulling ${IMAGE_REPO}:${IMAGE_TAG} and restarting multica-hub on ${HOST}"
+ssh -o ConnectTimeout=15 "$HOST" "IMAGE_TAG=$(printf '%q' "$IMAGE_TAG") IMAGE_REPO=$(printf '%q' "$IMAGE_REPO") HEALTH_URL=$(printf '%q' "$HEALTH_URL") bash -s" <<'REMOTE'
 set -euo pipefail
 cd /data/docker/multica-hub
 
-if ! VERSION="$VERSION" docker compose build; then
-  echo "error: docker compose build failed" >&2
+image="${IMAGE_REPO}:${IMAGE_TAG}"
+deploy_env=".deploy-env"
+
+compose() {
+  if [[ -f "${deploy_env}" ]]; then
+    docker compose --env-file "${deploy_env}" "$@"
+  else
+    HUB_IMAGE_TAG="${IMAGE_TAG}" docker compose "$@"
+  fi
+}
+
+if ! docker pull "${image}"; then
+  echo "error: failed to pull image ${image}" >&2
+  compose ps >&2 || true
+  compose logs --tail 100 >&2 || true
   exit 1
 fi
-if ! VERSION="$VERSION" docker compose up -d --remove-orphans; then
+
+tmp_env="${deploy_env}.tmp"
+printf 'HUB_IMAGE_TAG=%s\n' "${IMAGE_TAG}" > "${tmp_env}"
+chmod 644 "${tmp_env}"
+mv "${tmp_env}" "${deploy_env}"
+
+if ! compose up -d --remove-orphans; then
   echo "error: docker compose up failed" >&2
-  docker compose logs --tail 100 >&2 || true
+  compose ps >&2 || true
+  compose logs --tail 100 >&2 || true
   exit 1
 fi
 
@@ -99,8 +100,8 @@ done
 
 echo "error: Hub did not pass health checks within 90s (${HEALTH_URL})" >&2
 echo "last /api/health response: ${health:-<empty>}" >&2
-docker compose ps >&2 || true
-docker compose logs --tail 100 >&2 || true
+compose ps >&2 || true
+compose logs --tail 100 >&2 || true
 exit 1
 REMOTE
 
@@ -109,4 +110,4 @@ if [[ "$ENV_HASH_BEFORE" != "$ENV_HASH_AFTER" ]]; then
   fail "${REMOTE_DIR}/.env changed during deployment"
 fi
 
-echo "==> Deployed Multica Hub ${VERSION} to ${HOST} (${HEALTH_URL})"
+echo "==> Deployed Multica Hub ${IMAGE_REPO}:${IMAGE_TAG} to ${HOST} (${HEALTH_URL})"

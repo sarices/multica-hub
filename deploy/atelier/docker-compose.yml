@@ -2,14 +2,7 @@ name: multica-hub
 
 services:
   hub:
-    build:
-      context: ./src
-      dockerfile: deploy/atelier/Dockerfile
-      args:
-        VERSION: ${VERSION:-dev}
-        GOPROXY: ${GOPROXY:-https://mirrors.tencent.com/go,https://goproxy.cn,direct}
-        ALPINE_MIRROR: ${ALPINE_MIRROR:-https://mirrors.aliyun.com}
-    image: multica-hub:latest
+    image: ghcr.io/sarices/multica-hub:${HUB_IMAGE_TAG:?HUB_IMAGE_TAG must be set to an immutable image tag}
     container_name: multica-hub
     restart: unless-stopped
     env_file:

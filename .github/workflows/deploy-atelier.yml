@@ -1,10 +1,19 @@
 name: Deploy to atelier
 
 on:
-  push:
+  workflow_run:
+    workflows:
+      - Publish container image
+    types:
+      - completed
     branches:
       - main
   workflow_dispatch:
+    inputs:
+      image_tag:
+        description: 'Immutable image tag to deploy (e.g. sha-abc1234 or v1.2.3). Leave empty to use sha-<short sha> of the selected ref.'
+        required: false
+        type: string
 
 concurrency:
   group: deploy-atelier
@@ -14,39 +23,9 @@ permissions:
   contents: read
 
 jobs:
-  build-web:
-    name: Build frontend
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-          cache: npm
-          cache-dependency-path: web/package-lock.json
-
-      - name: Build frontend
-        run: |
-          cd web
-          npm ci --no-audit --no-fund
-          npm run build
-          test -f dist/index.html
-
-      - name: Upload frontend build
-        uses: actions/upload-artifact@v4
-        with:
-          name: web-dist
-          path: web/dist
-          if-no-files-found: error
-          retention-days: 1
-
   deploy:
     name: Deploy Multica Hub
-    needs: build-web
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
@@ -56,12 +35,31 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
-
-      - name: Download frontend build
-        uses: actions/download-artifact@v4
         with:
-          name: web-dist
-          path: web/dist
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+
+      - name: Resolve image tag
+        id: image
+        env:
+          REQUESTED_TAG: ${{ inputs.image_tag }}
+          COMMIT_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+        run: |
+          set -euo pipefail
+          tag="$REQUESTED_TAG"
+          if [ -z "$tag" ]; then
+            short_sha="$(printf '%s' "$COMMIT_SHA" | cut -c1-7 | tr '[:upper:]' '[:lower:]')"
+            tag="sha-${short_sha}"
+          fi
+          if [ "$tag" = "latest" ]; then
+            echo "::error::Refusing to deploy 'latest' to production; use an immutable tag such as sha-<short sha> or vX.Y.Z." >&2
+            exit 1
+          fi
+          if ! printf '%s' "$tag" | grep -Eq '^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$'; then
+            echo "::error::Invalid image tag: '$tag'" >&2
+            exit 1
+          fi
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+          echo "Deploying tag: ${tag}"
 
       - name: Validate deployment secret
         env:
@@ -100,6 +98,6 @@ jobs:
 
       - name: Deploy Hub to atelier
         env:
-          VERSION: ${{ github.sha }}
+          HUB_IMAGE_TAG: ${{ steps.image.outputs.tag }}
         run: |
-          deploy/deploy-to-atelier.sh atelier
+          deploy/deploy-to-atelier.sh atelier "$HUB_IMAGE_TAG"

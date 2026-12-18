@@ -35,7 +35,10 @@
 │   ├── atelier/Dockerfile          atelier 后端镜像（复用 Runner 构建好的 web/dist）
 │   ├── atelier/docker-compose.yml  atelier 生产编排（Tailscale 3100、持久化数据目录）
 │   └── deploy-to-atelier.sh        同步源码、重建并健康检查的部署脚本
-├── .github/workflows/deploy-atelier.yml  push main / 手动触发自动部署
+├── .github/
+│   ├── scripts/image-metadata.sh        发布镜像标签与 VERSION 计算（可本地 dry-run）
+│   ├── workflows/deploy-atelier.yml     push main / 手动触发自动部署
+│   └── workflows/publish-image.yml      构建并发布 ghcr.io/sarices/multica-hub
 ├── Makefile                 常用开发与构建命令
 └── .env.example             Compose 环境变量示例
 ```
@@ -132,6 +135,38 @@ Compose 使用命名卷 `hub-data` 挂载到容器 `/data`，保存 Hub 自身�
 Compose 以只读根文件系统（`/data` 卷可写）、`no-new-privileges` 和内置 `/api/health` 健康检查运行容器。
 
 构建参数 `GOPROXY`、`NPM_REGISTRY`、`ALPINE_MIRROR` 可覆盖依赖源；`deploy/atelier/Dockerfile` 只构建 Go 后端并直接复制预构建的 `web/dist`，`deploy/atelier/docker-compose.yml` 默认使用 `mirrors.tencent.com/go` 与 `mirrors.aliyun.com`，避免 atelier 访问官方源超时。
+
+## 容器镜像（GitHub Container Registry）
+
+`.github/workflows/publish-image.yml` 在 push 到 `main`、推送 `v*` 标签以及手动 `workflow_dispatch` 时，使用仓库根目录 `Dockerfile` 构建 `linux/amd64` 镜像并发布到 GitHub Container Registry（当前仅支持 `linux/amd64`，不发布 `arm64`）：
+
+- 镜像地址：`ghcr.io/sarices/multica-hub`
+- push 到 `main`：`latest` + `sha-<短 commit>`，镜像内 `VERSION` 为短 commit
+- 推送 `vX.Y.Z` 标签（如 `v1.2.3`）：`v1.2.3` + `v1.2` + `latest`，镜像内 `VERSION` 为标签名
+- 手动触发非 `main` 分支：仅 `sha-<短 commit>`，不移动 `latest`
+
+工作流使用内置 `GITHUB_TOKEN` 登录 ghcr.io（已声明 `packages: write`），不需要新增任何 Secrets。
+
+### 拉取与运行
+
+```bash
+docker pull ghcr.io/sarices/multica-hub:latest
+
+docker run -d --name multica-hub \
+  --restart unless-stopped \
+  -p 0.0.0.0:8080:8080 \
+  -v multica-hub-data:/data \
+  -e HUB_AUTH_TOKEN='<强随机 token>' \
+  -e HUB_ENCRYPTION_KEY='<32 字节 hex 或 base64 key>' \
+  ghcr.io/sarices/multica-hub:latest
+
+curl http://localhost:8080/api/health
+```
+
+- 端口：容器内监听 `0.0.0.0:8080`，`-p 0.0.0.0:8080:8080` 映射到宿主机 8080，按需修改冒号左侧端口。
+- 数据卷：必须把持久化卷（或目录）挂载到 `/data`，用于保存 Hub SQLite 数据库、`master.key` 与 `auth-token`；镜像以 uid/gid `10001` 运行，使用 bind mount 时请确保该用户可写。
+- 环境变量：`HUB_ENCRYPTION_KEY` 未设置时会在 `/data/master.key` 自动生成，建议显式注入并保持稳定（更换后已存凭据无法解密）；`HUB_AUTH_TOKEN` 未设置时会在 `/data/auth-token` 自动生成并在首次启动日志打印一次，非 demo 登录需要该 token；启用 demo 模式必须同时设置 `HUB_DEMO_MODE=true` 与 `HUB_ALLOW_DEMO_MODE=true`。其余可选配置见下文「配置」。
+- 镜像内置 `/api/health` 健康检查；`GET /api/version` 返回的版本与发布标签或短 commit 一致（非 demo 模式需登录）。
 
 ## 自动部署到 atelier（GitHub Actions）
 

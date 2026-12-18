@@ -167,14 +167,13 @@ curl http://localhost:8080/api/health
 
 ## 自动部署到自有服务器（GitHub Actions）
 
-仓库提供了一个部署 workflow（见 `.github/workflows/`），在 push 到 `main` 以及手动 `workflow_dispatch` 时，通过 SSH 把最新代码部署到自有服务器。服务器地址、端口、目录等主机相关配置请按实际环境替换，下面用 `<占位符>` 表示。
+仓库提供了一个部署 workflow（见 `.github/workflows/`），在镜像发布成功后自动部署到自有服务器，也支持手动触发。部署只拉取已发布的镜像，不同步源码、不在服务器上构建。服务器地址、端口、目录等主机相关配置请按实际环境替换，下面用 `<占位符>` 表示。
 
 ### 部署方式
 
-- **前端在 GitHub Actions Runner 上从源码构建**：工作流拆成 `build-web` 和 `deploy` 两个 job（`deploy` 通过 `needs: build-web` 依赖前者）；`build-web` 用 `actions/setup-node@v4`（Node 22）执行 `cd web && npm ci && npm run build` 生成 `web/dist` 并上传 artifact；构建失败时 `deploy` job 不会启动，不会进入 SSH/部署步骤。
-- `deploy` job 下载 `web-dist` artifact 到 `web/dist` 后再执行部署脚本，脚本会在本地校验 `web/dist/index.html` 是否存在。
-- 前端源码不会上传到服务器：部署脚本用 `rsync` 同步仓库时只带 `web/dist/`，并把服务器上遗留的前端源码目录清理掉，部署前校验远端 `web/` 下只有 `dist`。
-- 后端仍在服务器上构建：同步会用部署编排文件更新服务器上的 compose 配置，以 `VERSION=<commit SHA>` 执行 `docker compose build`（仅编译 Go 后端并复制 Runner 产出的 `web/dist`）和 `docker compose up -d --remove-orphans`，重建并重启 `multica-hub` 容器。
+- **触发**：`Publish container image` workflow 在 `main` 上成功发布镜像后，部署 workflow 自动运行；也可以手动触发，手动时可填 `image_tag`（填旧 tag 即可回滚）。
+- **镜像标签**：手动填的优先；不填则取当前 commit 的短 SHA（`sha-<7 位>`）。生产部署拒绝 `latest`，标签格式不合法也会直接报错，不进入部署步骤。
+- **部署步骤**：SSH 到服务器，`docker pull` 指定 tag 的镜像（`ghcr.io/sarices/multica-hub:<tag>`，镜像公开，拉取不需要登录），同步部署编排文件，再以 `HUB_IMAGE_TAG=<tag>` 执行 `docker compose up -d --remove-orphans`，重建并重启 `multica-hub` 容器。服务器上不构建任何东西。
 - 部署不会覆盖服务器上已有的 `.env` 和数据目录；脚本会校验部署前后 `.env` 的 SHA-256 保持一致。
 - 部署完成前在服务器本机做健康检查（最多等待 90 秒）：`GET <内网地址>/api/health` 返回 `status=ok` 且 `service=multica-hub`、`GET /api/overview` 返回 200（demo 模式）或 401（非 demo 模式未登录，代表认证中间件已生效）、`GET /` 返回 200。任一检查失败时 Action 明确报错并输出 `docker compose ps` 与最近 100 行容器日志。
 - 服务器上 Hub 是单容器（后端 API 与前端静态资源同进程），监听内网地址；同机演示实例的后端 8080 / 前端 3000 属于演示实例自己的 compose 栈，不在本次部署的健康检查范围内。
@@ -205,7 +204,7 @@ curl http://localhost:8080/api/health
    gh secret set ATELIER_SSH_KEY < deploy_key
    ```
 
-4. 确认服务器已具备部署前提：`<部署目录>/.env` 已准备好（保留 `HUB_ENCRYPTION_KEY` 等配置）、`<部署目录>/data/` 持久化目录存在、Docker Compose 与 `rsync` 可用、演示实例的 compose 网络存在（如果与演示实例共用网络）。
+4. 确认服务器已具备部署前提：`<部署目录>/.env` 已准备好（保留 `HUB_ENCRYPTION_KEY` 等配置）、`<部署目录>/data/` 持久化目录存在、Docker 与 Docker Compose 可用、演示实例的 compose 网络存在（如果与演示实例共用网络）。
 
 ### 手动触发
 
@@ -215,7 +214,11 @@ curl http://localhost:8080/api/health
 gh workflow run deploy-atelier.yml --ref main
 ```
 
-手动触发同样部署所选分支的最新提交并执行全部健康检查。
+手动触发同样部署所选分支最新提交对应的镜像并执行全部健康检查；回滚到旧版本时加 `-f image_tag=<旧 tag>`：
+
+```bash
+gh workflow run deploy-atelier.yml --ref main -f image_tag=sha-xxxxxxx
+```
 
 ## 配置
 

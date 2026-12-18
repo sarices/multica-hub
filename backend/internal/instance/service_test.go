@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
@@ -46,7 +47,19 @@ func newTestEnv(t *testing.T) *testEnv {
 		t.Fatalf("NewCipher: %v", err)
 	}
 	store := NewStore(db)
-	return &testEnv{db: db, store: store, service: NewService(store, cipher), dbPath: dbPath}
+	service := NewService(store, cipher, WithLookupIP(func(_ context.Context, host string) ([]netip.Addr, error) {
+		switch host {
+		case "internal.test":
+			return []netip.Addr{netip.MustParseAddr("10.0.0.8")}, nil
+		case "metadata.test":
+			return []netip.Addr{netip.MustParseAddr("169.254.169.254")}, nil
+		case "multica.example.com", "public.example.com":
+			return []netip.Addr{netip.MustParseAddr("93.184.216.34")}, nil
+		default:
+			return []netip.Addr{netip.MustParseAddr("93.184.216.34")}, nil
+		}
+	}))
+	return &testEnv{db: db, store: store, service: service, dbPath: dbPath}
 }
 
 func validCreateInput() CreateInput {
@@ -298,6 +311,91 @@ func TestCreateDefaults(t *testing.T) {
 	}
 	if view.DBPort != 5432 || view.DBSSLMode != "prefer" || view.Version != "" {
 		t.Fatalf("unexpected defaults: %+v", view)
+	}
+}
+
+func TestCreateRejectsNonPublicAPIURL(t *testing.T) {
+	env := newTestEnv(t)
+	ctx := context.Background()
+
+	blocked := []string{
+		"http://127.0.0.1:8080",
+		"http://10.0.0.5:8080",
+		"http://172.16.5.4:8080",
+		"http://192.168.1.10:8080",
+		"http://169.254.169.254/latest/meta-data",
+		"http://0.0.0.0:8080",
+		"http://224.0.0.1:8080",
+		"http://240.0.0.1:8080",
+		"http://[::1]:8080",
+		"http://[fe80::1]:8080",
+		"http://internal.test:8080",
+		"http://metadata.test:8080",
+	}
+	for _, apiURL := range blocked {
+		t.Run(apiURL, func(t *testing.T) {
+			input := validCreateInput()
+			input.Name = "blocked-" + strings.ReplaceAll(strings.ReplaceAll(apiURL, ":", "-"), "/", "-")
+			input.APIURL = apiURL
+			_, err := env.service.Create(ctx, input)
+			var validationErr *ValidationError
+			if !errors.As(err, &validationErr) {
+				t.Fatalf("Create(%q) error = %v, want ValidationError", apiURL, err)
+			}
+			reason, ok := validationErr.Fields["api_url"]
+			if !ok {
+				t.Fatalf("Create(%q) fields = %v, want api_url error", apiURL, validationErr.Fields)
+			}
+			if strings.Contains(reason, "127.0.0.1") || strings.Contains(reason, "10.0.0.8") ||
+				strings.Contains(reason, "169.254.169.254") {
+				t.Fatalf("validation error leaked resolved address: %q", reason)
+			}
+		})
+	}
+}
+
+func TestCreateAllowsTailscaleCGNATAndPublicHost(t *testing.T) {
+	env := newTestEnv(t)
+	ctx := context.Background()
+
+	for i, apiURL := range []string{
+		"http://100.79.24.69:8080",
+		"http://100.64.0.1:8080",
+		"http://100.127.255.254:8080",
+		"https://public.example.com",
+		"https://93.184.216.34",
+	} {
+		input := validCreateInput()
+		input.Name = "allowed-" + strings.Repeat("x", i)
+		input.APIURL = apiURL
+		if _, err := env.service.Create(ctx, input); err != nil {
+			t.Fatalf("Create(%q) error = %v, want nil", apiURL, err)
+		}
+	}
+}
+
+func TestUpdateRejectsNonPublicAPIURL(t *testing.T) {
+	env := newTestEnv(t)
+	ctx := context.Background()
+	created, err := env.service.Create(ctx, validCreateInput())
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	badURL := "http://169.254.169.254:8080"
+	_, err = env.service.Update(ctx, created.ID, UpdateInput{APIURL: &badURL})
+	var validationErr *ValidationError
+	if !errors.As(err, &validationErr) {
+		t.Fatalf("Update error = %v, want ValidationError", err)
+	}
+	if _, ok := validationErr.Fields["api_url"]; !ok {
+		t.Fatalf("fields = %v, want api_url", validationErr.Fields)
+	}
+	view, err := env.service.Get(ctx, created.ID)
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+	if view.APIURL != "http://100.79.24.69:8080" {
+		t.Fatalf("APIURL changed to %q after rejected update", view.APIURL)
 	}
 }
 

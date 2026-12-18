@@ -21,6 +21,7 @@ import (
 	"github.com/sarices/multica-hub/backend/internal/auth"
 	hubcrypto "github.com/sarices/multica-hub/backend/internal/crypto"
 	"github.com/sarices/multica-hub/backend/internal/database"
+	"github.com/sarices/multica-hub/backend/internal/id"
 	"github.com/sarices/multica-hub/backend/internal/instance"
 	"github.com/sarices/multica-hub/backend/internal/multica"
 )
@@ -91,7 +92,8 @@ func newTestEnv(t *testing.T, configure func(*Options)) *testEnv {
 	if err != nil {
 		t.Fatalf("NewCipher: %v", err)
 	}
-	env.service = instance.NewService(instance.NewStore(db), cipher)
+	env.service = instance.NewService(instance.NewStore(db), cipher,
+		instance.WithHostValidator(func(context.Context, string) error { return nil }))
 
 	env.upstreamFn = func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -130,6 +132,10 @@ func newTestEnv(t *testing.T, configure func(*Options)) *testEnv {
 		RequestTimeout: env.requestTimeout,
 		Refresh:        func() { env.refreshCalls.Add(1) },
 		Retention:      retention,
+		ClientFactory: func(cfg multica.Config) (UpstreamClient, error) {
+			cfg.AllowPrivateHosts = true
+			return multica.NewClient(cfg)
+		},
 	}
 	if configure != nil {
 		configure(&opts)
@@ -1367,6 +1373,96 @@ func TestAuditInsertFailurePreventsUpstreamWrite(t *testing.T) {
 	}
 	if env.upstreamCalls.Load() != 0 {
 		t.Fatalf("upstream calls = %d, want 0", env.upstreamCalls.Load())
+	}
+}
+
+func TestLoginAuditEventsAreFilterableAndNeverContainToken(t *testing.T) {
+	env := newTestEnv(t, nil)
+
+	authHandler := auth.NewHandler("correct-token", auth.NewSessionStore(auth.SessionTTL), false)
+	lockoutStore, err := auth.NewSQLiteLockoutStore(env.db)
+	if err != nil {
+		t.Fatalf("NewSQLiteLockoutStore: %v", err)
+	}
+	authHandler.ConfigureLockout(auth.LockoutOptions{
+		Store:       lockoutStore,
+		MaxFailures: 2,
+		Now:         fixedClock,
+	})
+	authHandler.SetLoginAudit(auth.LoginAuditFunc(func(ctx context.Context, event auth.LoginAuditEvent) error {
+		requestID, err := id.NewUUID()
+		if err != nil {
+			return err
+		}
+		return env.store.Insert(ctx, AuditEntry{
+			RequestID:     requestID,
+			Action:        event.Action,
+			Outcome:       OutcomeFailed,
+			Operator:      OperatorAnonymous,
+			ClientIP:      event.ClientIP,
+			UserAgent:     event.UserAgent,
+			HubStatusCode: event.HubStatus,
+			ErrorCode:     event.ErrorCode,
+			ErrorSummary:  event.ErrorSummary,
+			StartedAt:     event.At,
+			FinishedAt:    event.At,
+		})
+	}))
+
+	loginMux := http.NewServeMux()
+	authHandler.Register(loginMux)
+	const attemptedToken = "{{SECRET_m0q3j6p5}}"
+	body := `{"token":"` + attemptedToken + `"}`
+	for attempt := 0; attempt < 2; attempt++ {
+		rec := env.doOn(loginMux, http.MethodPost, "/api/auth/login", body, map[string]string{
+			"User-Agent": "login-audit-test/1.0",
+		})
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("attempt %d status = %d, body=%s", attempt+1, rec.Code, rec.Body.String())
+		}
+	}
+
+	failedRec := env.do(http.MethodGet, "/api/audit-logs?action=login_failed", "", nil)
+	if failedRec.Code != http.StatusOK {
+		t.Fatalf("list login_failed status = %d, body=%s", failedRec.Code, failedRec.Body.String())
+	}
+	var failedResp auditListResponse
+	if err := json.Unmarshal(failedRec.Body.Bytes(), &failedResp); err != nil {
+		t.Fatalf("decode login_failed response: %v", err)
+	}
+	if failedResp.Total != 2 || len(failedResp.Entries) != 2 {
+		t.Fatalf("login_failed total=%d entries=%d, want 2", failedResp.Total, len(failedResp.Entries))
+	}
+	for _, entry := range failedResp.Entries {
+		if entry.Action != ActionLoginFailed || entry.Outcome != OutcomeFailed {
+			t.Fatalf("unexpected login_failed entry: %+v", entry)
+		}
+		if entry.ClientIP != "192.0.2.55" {
+			t.Fatalf("ClientIP = %q, want 192.0.2.55", entry.ClientIP)
+		}
+	}
+
+	lockedRec := env.do(http.MethodGet, "/api/audit-logs?action=login_locked", "", nil)
+	if lockedRec.Code != http.StatusOK {
+		t.Fatalf("list login_locked status = %d, body=%s", lockedRec.Code, lockedRec.Body.String())
+	}
+	var lockedResp auditListResponse
+	if err := json.Unmarshal(lockedRec.Body.Bytes(), &lockedResp); err != nil {
+		t.Fatalf("decode login_locked response: %v", err)
+	}
+	if lockedResp.Total != 1 || len(lockedResp.Entries) != 1 {
+		t.Fatalf("login_locked total=%d entries=%d, want 1", lockedResp.Total, len(lockedResp.Entries))
+	}
+	if lockedResp.Entries[0].Action != ActionLoginLocked || lockedResp.Entries[0].ErrorCode != "login_locked" {
+		t.Fatalf("unexpected login_locked entry: %+v", lockedResp.Entries[0])
+	}
+
+	encoded, err := json.Marshal(env.allAudit(t))
+	if err != nil {
+		t.Fatalf("marshal audit entries: %v", err)
+	}
+	if strings.Contains(string(encoded), attemptedToken) {
+		t.Fatalf("audit log contains attempted token: %s", encoded)
 	}
 }
 

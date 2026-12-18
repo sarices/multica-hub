@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"context"
 	"crypto/sha256"
 	"crypto/subtle"
 	"fmt"
@@ -11,18 +12,52 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/sarices/multica-hub/backend/internal/httpx"
 )
 
+const (
+	// LoginAuditActionFailed is written for every rejected login attempt.
+	LoginAuditActionFailed = "login_failed"
+	// LoginAuditActionLocked is written when a failure triggers an IP lock.
+	LoginAuditActionLocked = "login_locked"
+)
+
+// LoginAuditEvent describes a failed login or lock trigger for the audit log.
+// It intentionally carries no token material.
+type LoginAuditEvent struct {
+	Action       string
+	ClientIP     string
+	UserAgent    string
+	ErrorCode    string
+	ErrorSummary string
+	HubStatus    int
+	At           time.Time
+}
+
+// LoginAuditSink records login security events.
+type LoginAuditSink interface {
+	RecordLoginEvent(ctx context.Context, event LoginAuditEvent) error
+}
+
+// LoginAuditFunc adapts a function to LoginAuditSink.
+type LoginAuditFunc func(ctx context.Context, event LoginAuditEvent) error
+
+// RecordLoginEvent implements LoginAuditSink.
+func (f LoginAuditFunc) RecordLoginEvent(ctx context.Context, event LoginAuditEvent) error {
+	return f(ctx, event)
+}
+
 // Handler exposes login, logout and session status endpoints and provides the
 // API authentication middleware.
 type Handler struct {
-	tokenHash [sha256.Size]byte
-	sessions  *SessionStore
-	demoMode  bool
-	logger    *log.Logger
-	lockout   *lockoutSettings
+	tokenHash  [sha256.Size]byte
+	sessions   *SessionStore
+	demoMode   bool
+	logger     *log.Logger
+	lockout    *lockoutSettings
+	loginAudit LoginAuditSink
 }
 
 type lockoutSettings struct {
@@ -54,6 +89,12 @@ func (h *Handler) SetLogger(logger *log.Logger) {
 	if logger != nil {
 		h.logger = logger
 	}
+}
+
+// SetLoginAudit configures the sink that receives failed login and lock
+// trigger audit events. Events never include the attempted token.
+func (h *Handler) SetLoginAudit(sink LoginAuditSink) {
+	h.loginAudit = sink
 }
 
 // ConfigureLockout enables per-IP login failure lockout. A nil Store disables
@@ -136,38 +177,56 @@ func (h *Handler) handleLogin(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var lockKey string
-	var lockNow time.Time
+	now := time.Now().UTC()
+	if h.lockout != nil {
+		now = h.lockout.now().UTC()
+	}
 	lockEnabled := false
 	if h.lockout != nil && h.lockout.store != nil && !h.demoMode {
-		lockNow = h.lockout.now().UTC()
 		addr := resolveClientAddr(r, h.lockout.trustedProxies)
 		if !addrInPrefixes(addr, h.lockout.allowlist) {
 			lockKey = lockoutKey(addr)
 			lockEnabled = true
-			status, err := h.lockout.store.Status(r.Context(), lockKey, lockNow)
+			status, err := h.lockout.store.Status(r.Context(), lockKey, now)
 			if err != nil {
 				h.logger.Printf("auth: read login lockout failed: %v", err)
 				httpx.WriteError(w, http.StatusInternalServerError, "internal_error", "internal server error", nil)
 				return
 			}
 			if status.Locked {
-				h.writeLockedError(w, lockNow, status)
+				h.writeLockedError(w, now, status)
 				return
 			}
 		}
 	}
 
 	if !h.matchesToken(input.Token) {
+		h.recordLoginAudit(r, LoginAuditEvent{
+			Action:       LoginAuditActionFailed,
+			ErrorCode:    "invalid_token",
+			ErrorSummary: "invalid token",
+			HubStatus:    http.StatusUnauthorized,
+			At:           now,
+		})
 		if lockEnabled {
-			if _, err := h.lockout.store.RecordFailure(
+			status, err := h.lockout.store.RecordFailure(
 				r.Context(),
 				lockKey,
-				lockNow,
+				now,
 				h.lockout.maxFailures,
 				h.lockout.lockDuration,
 				h.lockout.failureWindow,
-			); err != nil {
+			)
+			if err != nil {
 				h.logger.Printf("auth: record login failure failed: %v", err)
+			} else if status.Locked {
+				h.recordLoginAudit(r, LoginAuditEvent{
+					Action:       LoginAuditActionLocked,
+					ErrorCode:    "login_locked",
+					ErrorSummary: "login locked after repeated failures",
+					HubStatus:    http.StatusTooManyRequests,
+					At:           now,
+				})
 			}
 		}
 		httpx.WriteError(w, http.StatusUnauthorized, "invalid_token", "invalid token", nil)
@@ -189,6 +248,33 @@ func (h *Handler) handleLogin(w http.ResponseWriter, r *http.Request) {
 		Authenticated: true,
 		DemoMode:      h.demoMode,
 	})
+}
+
+func (h *Handler) recordLoginAudit(r *http.Request, event LoginAuditEvent) {
+	if h.loginAudit == nil {
+		return
+	}
+	var trusted []netip.Prefix
+	if h.lockout != nil {
+		trusted = h.lockout.trustedProxies
+	}
+	if addr := resolveClientAddr(r, trusted); addr.IsValid() {
+		event.ClientIP = addr.String()
+	}
+	event.UserAgent = truncateRunes(strings.TrimSpace(r.Header.Get("User-Agent")), 256)
+	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+	defer cancel()
+	if err := h.loginAudit.RecordLoginEvent(ctx, event); err != nil {
+		h.logger.Printf("auth: record login audit failed: %v", err)
+	}
+}
+
+func truncateRunes(value string, max int) string {
+	if max <= 0 || utf8.RuneCountInString(value) <= max {
+		return value
+	}
+	runes := []rune(value)
+	return string(runes[:max])
 }
 
 func (h *Handler) writeLockedError(w http.ResponseWriter, now time.Time, status LockoutStatus) {

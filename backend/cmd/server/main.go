@@ -20,6 +20,7 @@ import (
 	"github.com/sarices/multica-hub/backend/internal/httpapi"
 	"github.com/sarices/multica-hub/backend/internal/httpx"
 	"github.com/sarices/multica-hub/backend/internal/hub"
+	"github.com/sarices/multica-hub/backend/internal/id"
 	"github.com/sarices/multica-hub/backend/internal/instance"
 	"github.com/sarices/multica-hub/backend/internal/management"
 	"github.com/sarices/multica-hub/backend/internal/poller"
@@ -40,6 +41,17 @@ func run() int {
 
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
 	stdLogger := slog.NewLogLogger(logger.Handler(), slog.LevelInfo)
+	if cfg.DemoMode {
+		logger.Warn(
+			"DEMO MODE IS ENABLED: login is bypassed and the Hub must not be exposed publicly",
+			"demo_mode", true,
+		)
+	} else if cfg.DemoModeRequested {
+		logger.Warn(
+			"HUB_DEMO_MODE ignored because HUB_ALLOW_DEMO_MODE is not true; running in login mode",
+			"demo_mode", false,
+		)
+	}
 
 	cipher, err := hubcrypto.LoadOrCreateKey(cfg.EncryptionKey, cfg.EncryptionKeyFile, cfg.DataDir)
 	if err != nil {
@@ -167,6 +179,25 @@ func run() int {
 	if recovered > 0 {
 		logger.Warn("marked stale pending audit entries as unknown", "count", recovered)
 	}
+	authHandler.SetLoginAudit(auth.LoginAuditFunc(func(ctx context.Context, event auth.LoginAuditEvent) error {
+		requestID, err := id.NewUUID()
+		if err != nil {
+			return err
+		}
+		return auditStore.Insert(ctx, management.AuditEntry{
+			RequestID:     requestID,
+			Action:        event.Action,
+			Outcome:       management.OutcomeFailed,
+			Operator:      management.OperatorAnonymous,
+			ClientIP:      event.ClientIP,
+			UserAgent:     event.UserAgent,
+			HubStatusCode: event.HubStatus,
+			ErrorCode:     event.ErrorCode,
+			ErrorSummary:  event.ErrorSummary,
+			StartedAt:     event.At,
+			FinishedAt:    event.At,
+		})
+	}))
 	retentionService, err := management.NewRetentionService(auditStore, management.RetentionOptions{
 		Retention: cfg.AuditRetention,
 		Interval:  cfg.AuditCleanupInterval,
@@ -251,6 +282,7 @@ func run() int {
 
 	handler := httpx.Chain(
 		serverAPI.Handler(),
+		httpx.SecurityHeaders(),
 		httpx.Recover(stdLogger),
 		httpx.CORS(cfg.CORSOrigins),
 		httpx.Logging(stdLogger),

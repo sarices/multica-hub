@@ -10,6 +10,7 @@ import (
 
 	hubcrypto "github.com/sarices/multica-hub/backend/internal/crypto"
 	"github.com/sarices/multica-hub/backend/internal/id"
+	"github.com/sarices/multica-hub/backend/internal/netguard"
 )
 
 const (
@@ -33,18 +34,51 @@ var validSSLModes = map[string]struct{}{
 // Service implements instance registry business logic: validation, encryption
 // at rest, and sanitized views for the HTTP layer.
 type Service struct {
-	store  *Store
-	cipher *hubcrypto.Cipher
-	now    func() time.Time
+	store        *Store
+	cipher       *hubcrypto.Cipher
+	now          func() time.Time
+	validateHost func(ctx context.Context, host string) error
 }
 
-// NewService creates an instance Service.
-func NewService(store *Store, cipher *hubcrypto.Cipher) *Service {
-	return &Service{
+// Option configures an instance Service.
+type Option func(*Service)
+
+// WithLookupIP overrides the DNS resolver used when validating API URL hosts.
+func WithLookupIP(lookup netguard.LookupIPFunc) Option {
+	return func(s *Service) {
+		s.validateHost = func(ctx context.Context, host string) error {
+			return netguard.ValidateHost(ctx, lookup, host)
+		}
+	}
+}
+
+// WithHostValidator overrides API URL host validation. It is intended for
+// tests that register loopback test servers.
+func WithHostValidator(validate func(ctx context.Context, host string) error) Option {
+	return func(s *Service) {
+		if validate != nil {
+			s.validateHost = validate
+		}
+	}
+}
+
+// NewService creates an instance Service. By default API URLs must resolve to
+// public addresses.
+func NewService(store *Store, cipher *hubcrypto.Cipher, opts ...Option) *Service {
+	s := &Service{
 		store:  store,
 		cipher: cipher,
 		now:    func() time.Time { return time.Now().UTC() },
+		validateHost: func(ctx context.Context, host string) error {
+			return netguard.ValidateHost(ctx, netguard.DefaultLookupIP, host)
+		},
 	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(s)
+		}
+	}
+	return s
 }
 
 // secretAAD binds a ciphertext to its instance id and field name.
@@ -90,6 +124,22 @@ func normalizeAPIURL(raw string) (string, string) {
 	}
 	parsed.Path = strings.TrimRight(parsed.Path, "/")
 	return parsed.String(), ""
+}
+
+// validateAPIURLHost rejects API URLs that point at loopback, private,
+// link-local, multicast or reserved addresses. The returned reason is
+// deliberately generic so it does not disclose resolved internal addresses.
+func (s *Service) validateAPIURLHost(ctx context.Context, rawURL string) string {
+	parsed, err := url.Parse(rawURL)
+	if err != nil || parsed.Hostname() == "" {
+		return "must be a valid http(s) URL"
+	}
+	lookupCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	if err := s.validateHost(lookupCtx, parsed.Hostname()); err != nil {
+		return "must resolve to a public address"
+	}
+	return ""
 }
 
 func normalizeRequiredText(field, raw string, maxLength int) (string, string) {
@@ -149,6 +199,8 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (*View, error) {
 	}
 	apiURL, reason := normalizeAPIURL(in.APIURL)
 	if reason != "" {
+		fields["api_url"] = reason
+	} else if reason := s.validateAPIURLHost(ctx, apiURL); reason != "" {
 		fields["api_url"] = reason
 	}
 
@@ -270,6 +322,8 @@ func (s *Service) Update(ctx context.Context, instanceID string, in UpdateInput)
 	if in.APIURL != nil {
 		apiURL, reason := normalizeAPIURL(*in.APIURL)
 		if reason != "" {
+			fields["api_url"] = reason
+		} else if reason := s.validateAPIURLHost(ctx, apiURL); reason != "" {
 			fields["api_url"] = reason
 		} else {
 			inst.APIURL = apiURL

@@ -84,7 +84,7 @@ echo "==> Waiting for Hub health checks at ${HEALTH_URL}"
 health=""
 for attempt in $(seq 1 90); do
   health="$(curl -fsS --max-time 3 "${HEALTH_URL}/api/health" 2>/dev/null || true)"
-  if [[ "$health" == *'"status":"ok"'* ]] && [[ "$health" == *"\"version\":\"${VERSION}\""* ]]; then
+  if [[ "$health" == *'"status":"ok"'* ]] && [[ "$health" == *'"service":"multica-hub"'* ]]; then
     overview_code="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 5 "${HEALTH_URL}/api/overview" 2>/dev/null || true)"
     page_code="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 5 "${HEALTH_URL}/" 2>/dev/null || true)"
     # In non-demo mode /api/overview requires a session cookie and returns 401

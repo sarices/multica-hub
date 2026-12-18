@@ -19,6 +19,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/sarices/multica-hub/backend/internal/netguard"
 )
 
 const (
@@ -169,6 +171,10 @@ type Config struct {
 	Token string
 	// HTTPClient optionally overrides the HTTP client used for requests.
 	HTTPClient *http.Client
+	// AllowPrivateHosts disables the outbound SSRF address guard. It exists
+	// only for tests that talk to loopback httptest servers; production
+	// callers must leave it false.
+	AllowPrivateHosts bool
 	// Timeout bounds a single request when HTTPClient is nil.
 	// Zero or negative selects DefaultTimeout.
 	Timeout time.Duration
@@ -245,7 +251,11 @@ func NewClient(cfg Config) (*Client, error) {
 		if timeout <= 0 {
 			timeout = DefaultTimeout
 		}
-		httpClient = &http.Client{Timeout: timeout}
+		transport := http.DefaultTransport.(*http.Transport).Clone()
+		if !cfg.AllowPrivateHosts {
+			transport.DialContext = netguard.DialContext(netguard.DefaultLookupIP)
+		}
+		httpClient = &http.Client{Timeout: timeout, Transport: transport}
 	}
 
 	maxRetries := cfg.MaxRetries

@@ -105,16 +105,21 @@ type AlertConfig struct {
 
 // Config holds runtime configuration loaded from environment variables.
 type Config struct {
-	Addr                 string
-	DataDir              string
-	DBPath               string
-	EncryptionKey        string
-	EncryptionKeyFile    string
-	CORSOrigins          []string
-	StaticDir            string
-	PollInterval         time.Duration
-	RequestTimeout       time.Duration
-	DemoMode             bool
+	Addr              string
+	DataDir           string
+	DBPath            string
+	EncryptionKey     string
+	EncryptionKeyFile string
+	CORSOrigins       []string
+	StaticDir         string
+	PollInterval      time.Duration
+	RequestTimeout    time.Duration
+	// DemoMode is the effective demo mode: it is only true when both
+	// HUB_DEMO_MODE and HUB_ALLOW_DEMO_MODE are true.
+	DemoMode bool
+	// DemoModeRequested records the raw HUB_DEMO_MODE value so startup can
+	// warn when it was ignored because HUB_ALLOW_DEMO_MODE was not enabled.
+	DemoModeRequested    bool
 	AuthToken            string
 	AuthLockout          AuthLockoutConfig
 	AuditRetention       time.Duration
@@ -137,7 +142,7 @@ func Load() (Config, error) {
 		DBPath:            envOr("HUB_DB_PATH", filepath.Join(dataDir, "multica-hub.db")),
 		EncryptionKey:     strings.TrimSpace(os.Getenv("HUB_ENCRYPTION_KEY")),
 		EncryptionKeyFile: strings.TrimSpace(os.Getenv("HUB_ENCRYPTION_KEY_FILE")),
-		CORSOrigins:       splitCSV(envOr("HUB_CORS_ORIGINS", "*")),
+		CORSOrigins:       splitCSV(os.Getenv("HUB_CORS_ORIGINS")),
 		StaticDir:         strings.TrimSpace(os.Getenv("HUB_STATIC_DIR")),
 		PollInterval:      60 * time.Second,
 		RequestTimeout:    15 * time.Second,
@@ -168,13 +173,16 @@ func Load() (Config, error) {
 		}
 		cfg.RequestTimeout = parsed
 	}
-	if raw := strings.TrimSpace(os.Getenv("HUB_DEMO_MODE")); raw != "" {
-		parsed, err := strconv.ParseBool(raw)
-		if err != nil {
-			return Config{}, fmt.Errorf("HUB_DEMO_MODE must be true or false, got %q", raw)
-		}
-		cfg.DemoMode = parsed
+	demoRequested, err := parseBoolEnv("HUB_DEMO_MODE")
+	if err != nil {
+		return Config{}, err
 	}
+	allowDemo, err := parseBoolEnv("HUB_ALLOW_DEMO_MODE")
+	if err != nil {
+		return Config{}, err
+	}
+	cfg.DemoModeRequested = demoRequested
+	cfg.DemoMode = demoRequested && allowDemo
 	if raw := strings.TrimSpace(os.Getenv("HUB_STALE_TASK_THRESHOLD")); raw != "" {
 		parsed, err := time.ParseDuration(raw)
 		if err != nil || parsed <= 0 {
@@ -384,6 +392,18 @@ func envOr(key, fallback string) string {
 		return value
 	}
 	return fallback
+}
+
+func parseBoolEnv(key string) (bool, error) {
+	raw := strings.TrimSpace(os.Getenv(key))
+	if raw == "" {
+		return false, nil
+	}
+	parsed, err := strconv.ParseBool(raw)
+	if err != nil {
+		return false, fmt.Errorf("%s must be true or false, got %q", key, raw)
+	}
+	return parsed, nil
 }
 
 func splitCSV(raw string) []string {

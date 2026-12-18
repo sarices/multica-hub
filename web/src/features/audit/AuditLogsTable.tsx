@@ -21,6 +21,7 @@ export function AuditLogsTable({ entries, busy = false }: AuditLogsTableProps) {
             <th scope="col">开始时间</th>
             <th scope="col">操作类型</th>
             <th scope="col">结果</th>
+            <th scope="col">来源 IP</th>
             <th scope="col">实例</th>
             <th scope="col">工作区 / 目标</th>
             <th scope="col">角色</th>
@@ -105,6 +106,13 @@ function AuditRow({ entry }: { entry: AuditEntry }) {
       </td>
       <td>
         <StatusBadge label={outcomeMeta.label} tone={outcomeMeta.tone} dot />
+      </td>
+      <td>
+        {entry.client_ip?.trim() ? (
+          <code className="audit-mono">{entry.client_ip}</code>
+        ) : (
+          <span className="cell-placeholder">—</span>
+        )}
       </td>
       <td>
         <div className="audit-cell-stack">

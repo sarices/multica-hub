@@ -1,6 +1,7 @@
-import { useState, type ReactNode } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import { Link, NavLink } from '../lib/router'
 import brandMarkUrl from '../assets/brand-mark.png'
+import { fetchDeploymentVersion } from '../lib/api'
 import {
   AccountsIcon,
   AuditLogIcon,
@@ -39,6 +40,26 @@ interface AppShellProps {
 export function AppShell({ children, demoMode, onLogout }: AppShellProps) {
   const [isLoggingOut, setIsLoggingOut] = useState(false)
   const [logoutError, setLogoutError] = useState<string | null>(null)
+  const [deploymentVersion, setDeploymentVersion] = useState<string | null>(null)
+
+  useEffect(() => {
+    const controller = new AbortController()
+    fetchDeploymentVersion(controller.signal)
+      .then((result) => {
+        if (!controller.signal.aborted) {
+          setDeploymentVersion(result.version?.trim() || null)
+        }
+      })
+      .catch(() => {
+        // Version display is informational only; ignore failures.
+      })
+    return () => controller.abort()
+  }, [])
+
+  const shortVersion =
+    deploymentVersion && deploymentVersion.length > 12
+      ? deploymentVersion.slice(0, 7)
+      : deploymentVersion
 
   async function handleLogout() {
     if (isLoggingOut) {
@@ -91,6 +112,11 @@ export function AppShell({ children, demoMode, onLogout }: AppShellProps) {
           <span className="sidebar-kicker">CONTROL PLANE</span>
           <p>多实例管理控制台</p>
           <span>读操作每 60 秒自动同步</span>
+          {shortVersion ? (
+            <span className="sidebar-version" title={`Hub 版本 ${deploymentVersion}`}>
+              版本 <code>{shortVersion}</code>
+            </span>
+          ) : null}
         </div>
 
         {!demoMode ? (

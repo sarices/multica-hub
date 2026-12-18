@@ -12,8 +12,11 @@ const (
 	ActionChangeRole       = "change_role"
 	ActionTriggerAutopilot = "trigger_autopilot"
 	ActionDeleteAccount    = "delete_account"
+	ActionLoginFailed      = "login_failed"
+	ActionLoginLocked      = "login_locked"
 
-	OperatorHub = "hub"
+	OperatorHub       = "hub"
+	OperatorAnonymous = "anonymous"
 )
 
 // AuditOutcome is the terminal state of an audited management operation.

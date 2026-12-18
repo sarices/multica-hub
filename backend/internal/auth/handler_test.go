@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"net/http"
@@ -223,6 +224,56 @@ func TestLoginFailure(t *testing.T) {
 	server.handler.ServeHTTP(malformedResponse, malformed)
 	if malformedResponse.Code != http.StatusBadRequest {
 		t.Fatalf("malformed JSON status = %d, want 400", malformedResponse.Code)
+	}
+}
+
+func TestLoginFailureAndLockAuditEventsNeverIncludeToken(t *testing.T) {
+	now := time.Date(2026, 12, 18, 9, 0, 0, 0, time.UTC)
+	server := newTestServer(t, false, func() time.Time { return now })
+	var events []LoginAuditEvent
+	server.auth.SetLoginAudit(LoginAuditFunc(func(_ context.Context, event LoginAuditEvent) error {
+		events = append(events, event)
+		return nil
+	}))
+
+	const attemptedToken = "sentinel-attempted-token-value"
+	for i := 0; i < defaultMaxFailures; i++ {
+		response := login(t, server.handler, attemptedToken, map[string]string{
+			"User-Agent": "attacker-bot/1.0",
+		})
+		if response.Code != http.StatusUnauthorized {
+			t.Fatalf("attempt %d status = %d, want 401", i+1, response.Code)
+		}
+	}
+
+	failed, locked := 0, 0
+	for _, event := range events {
+		switch event.Action {
+		case LoginAuditActionFailed:
+			failed++
+		case LoginAuditActionLocked:
+			locked++
+		default:
+			t.Fatalf("unexpected audit action %q", event.Action)
+		}
+		if event.ClientIP == "" {
+			t.Fatal("audit event missing client IP")
+		}
+		if event.UserAgent != "attacker-bot/1.0" {
+			t.Fatalf("UserAgent = %q", event.UserAgent)
+		}
+		if !event.At.Equal(now) {
+			t.Fatalf("At = %v, want %v", event.At, now)
+		}
+		if strings.Contains(event.ErrorSummary, attemptedToken) || strings.Contains(event.ErrorCode, attemptedToken) {
+			t.Fatalf("audit event leaked attempted token: %+v", event)
+		}
+	}
+	if failed != defaultMaxFailures {
+		t.Fatalf("failed events = %d, want %d", failed, defaultMaxFailures)
+	}
+	if locked != 1 {
+		t.Fatalf("locked events = %d, want 1", locked)
 	}
 }
 
